@@ -51,8 +51,19 @@ signal.signal(signal.SIGTERM, shutdown)
 signal.signal(signal.SIGINT, shutdown)
 
 def launch(argv, env, user, group, cwd):
-    proc = subprocess.Popen(argv, env=env, user=user, group=group,
-                            extra_groups=[], cwd=cwd, start_new_session=True)
+    # Popen changes cwd before dropping UID/GID on POSIX. The restricted
+    # supervisor cannot traverse another UID's private (0700) directory.
+    # Start in a public directory and change cwd after the identity switch.
+    bootstrap = (
+        "import os, sys; "
+        "os.chdir(sys.argv[1]); "
+        "os.execvpe(sys.argv[2], sys.argv[2:], os.environ)"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", bootstrap, cwd, *argv],
+        env=env, user=user, group=group, extra_groups=[],
+        cwd="/", start_new_session=True,
+    )
     children.append(proc)
     return proc
 

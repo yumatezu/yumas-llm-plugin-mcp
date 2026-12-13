@@ -4,6 +4,8 @@ FROM python:3.10-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git procps && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# CUDA 12.4 wheels compatible with the verified host driver 550.127.05.
+RUN pip install --no-cache-dir torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
 COPY server.py supervisor.py /opt/research/
 ENV HOME=/tmp PYTHONUNBUFFERED=1

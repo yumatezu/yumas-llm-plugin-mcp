@@ -1,8 +1,11 @@
+ARG TUNNEL_VERSION=latest
+FROM ghcr.io/openai/tunnel-client:${TUNNEL_VERSION} AS tunnel
 FROM python:3.10-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git procps && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
-COPY server.py /opt/research/server.py
+COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
+COPY server.py supervisor.py /opt/research/
 ENV HOME=/tmp PYTHONUNBUFFERED=1
-WORKDIR /workspace
-CMD ["python", "/opt/research/server.py"]
+WORKDIR /opt/research
+CMD ["python", "/opt/research/supervisor.py"]

@@ -8,6 +8,9 @@ scikit-learn<2
 openpyxl<4
 pyarrow<25
 pyulog<2
-opencv-python-headless<5
+opencv-python<5
 transformers<5
 accelerate<2
+ultralytics>=8.3,<9
+onnxruntime-gpu==1.21.0
+mlflow-skinny<4

@@ -1,6 +1,6 @@
 services:
   research:
-    container_name: yuma-uav-research-mcp
+    container_name: yuma-research-mcp
     build: .
     restart: unless-stopped
     init: true
@@ -37,7 +37,7 @@ services:
         max-size: "10m"
         max-file: "3"
   tunnel:
-    container_name: yuma-uav-research-tunnel
+    container_name: yuma-research-tunnel
     image: ghcr.io/openai/tunnel-client:${TUNNEL_VERSION:-latest}
     restart: unless-stopped
     depends_on: [research]

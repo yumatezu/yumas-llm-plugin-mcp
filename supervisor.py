@@ -30,7 +30,8 @@ if len(token) < 32:
 
 research_env = dict(base, HOME=research_home, PYTHONUNBUFFERED="1",
                     MCP_LOCAL_TOKEN=token,
-                    MAX_JOB_SECONDS=os.getenv("MAX_JOB_SECONDS", "21600"))
+                    MAX_JOB_SECONDS=os.getenv("MAX_JOB_SECONDS", "21600"),
+                    MAX_JOBS=os.getenv("MAX_JOBS", "1"))
 tunnel_env = dict(base, HOME=tunnel_home,
                   CONTROL_PLANE_API_KEY=os.environ["CONTROL_PLANE_API_KEY"],
                   CONTROL_PLANE_TUNNEL_ID=os.environ["CONTROL_PLANE_TUNNEL_ID"],

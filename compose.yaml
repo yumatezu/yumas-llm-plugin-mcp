@@ -20,15 +20,16 @@ services:
       CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:?Set runtime key}"
       CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:?Set tunnel ID}"
       MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:?Set MCP_LOCAL_TOKEN}"
-      MAX_JOB_SECONDS: "21600"
+      MAX_JOB_SECONDS: "${MAX_JOB_SECONDS:-21600}"
+      MAX_JOBS: "${MAX_JOBS:-1}"
     read_only: true
     tmpfs:
       - /tmp:size=1g,mode=1777
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL, CHOWN]
     security_opt: [no-new-privileges:true]
-    cpus: 4
-    mem_limit: 16g
+    cpus: ${RESEARCH_CPUS:-4}
+    mem_limit: ${RESEARCH_MEMORY:-16g}
     pids_limit: 256
     shm_size: 1g
     deploy:

@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+workspace/*
+!workspace/.gitkeep
+state/*
+!state/.gitkeep
+.codex/
+auth.json
+*.sqlite3*
+*.log

@@ -1,4 +1,5 @@
 import hmac
+import base64, hashlib, re, json
 import uvicorn
 from starlette.responses import PlainTextResponse
 import os, sys, platform, shutil, subprocess, sqlite3, threading, uuid, signal, time
@@ -11,6 +12,8 @@ STATE.mkdir(exist_ok=True)
 DB = STATE / 'jobs.sqlite3'
 LOCK = threading.RLock()
 ACTIVE = {}
+JOB_GPUS = {}
+MAX_JOBS = int(os.getenv('MAX_JOBS', '1'))
 MAX_SECONDS = int(os.getenv('MAX_JOB_SECONDS', '21600'))
 mcp = FastMCP('Yuma Research Server', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
 
@@ -79,7 +82,9 @@ def launch(script, args, gpu, timeout):
     if gpu not in ('','0','1','0,1'): raise ValueError('GPU must be empty, 0, 1 or 0,1')
     timeout=max(1,min(int(timeout),MAX_SECONDS))
     with LOCK:
-        if ACTIVE: raise ValueError('One job at a time; check list_jobs')
+        if len(ACTIVE) >= MAX_JOBS: raise ValueError('Concurrent job limit reached')
+        if gpu and any(set(gpu.split(',')) & set(g.split(',')) for g in JOB_GPUS.values() if g): raise ValueError('GPU already assigned to another managed job')
+        if (STATE / 'update-request.json').exists(): raise ValueError('Update pending; new jobs paused')
         if shutil.disk_usage(ROOT).free < 5*1024**3: raise ValueError('Less than 5 GiB free')
         jid=uuid.uuid4().hex; folder=STATE/jid; folder.mkdir()
         env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LD_LIBRARY_PATH','NVIDIA_VISIBLE_DEVICES','NVIDIA_DRIVER_CAPABILITIES')}
@@ -91,6 +96,7 @@ def launch(script, args, gpu, timeout):
         except Exception:
             db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
         ACTIVE[jid]=proc
+        JOB_GPUS[jid]=gpu
     def wait():
         status='completed'
         try:
@@ -100,7 +106,7 @@ def launch(script, args, gpu, timeout):
             status='timed_out'; stop(proc); rc=proc.wait()
         with LOCK:
             if db('SELECT state FROM jobs WHERE id=?',(jid,))[0]['state']=='cancelled': status='cancelled'
-            db('UPDATE jobs SET state=?,ended=?,code=? WHERE id=?',(status,time.time(),rc,jid)); ACTIVE.pop(jid,None)
+            db('UPDATE jobs SET state=?,ended=?,code=? WHERE id=?',(status,time.time(),rc,jid)); ACTIVE.pop(jid,None); JOB_GPUS.pop(jid,None)
     threading.Thread(target=wait,daemon=True).start()
     return {'job_id':jid,'state':'running','gpu':gpu,'timeout_seconds':timeout}
 
@@ -146,6 +152,84 @@ def cancel_job(job_id: str) -> dict:
         if proc is None: return get_job_status(job_id)
         db("UPDATE jobs SET state='cancelled' WHERE id=?",(job_id,))
     stop(proc); return get_job_status(job_id)
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def read_binary(filename: str, offset: int=0, max_bytes: int=49152) -> dict:
+    """Read a bounded base64 chunk of a workspace binary file."""
+    p=path(filename)
+    if not p.is_file() or offset < 0: raise ValueError('Invalid file or offset')
+    with p.open('rb') as f:
+        f.seek(offset)
+        data=f.read(max(1,min(max_bytes,49152)))
+        size=os.fstat(f.fileno()).st_size
+    return {'base64':base64.b64encode(data).decode(),'offset':offset,'next_offset':offset+len(data),'size':size,'eof':offset+len(data)>=size}
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False})
+def write_binary(filename: str, data_base64: str) -> dict:
+    """Create a new binary file, maximum 1 MiB decoded; never overwrite."""
+    if len(data_base64)>1398104: raise ValueError('Payload too large')
+    data=base64.b64decode(data_base64,validate=True)
+    if len(data)>1048576: raise ValueError('Payload too large')
+    p=path(filename); p.parent.mkdir(parents=True,exist_ok=True)
+    with p.open('xb') as f: f.write(data)
+    return {'filename':filename,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True})
+def edit_file(filename: str, content: str, expected_sha256: str) -> dict:
+    """Replace a workspace text file only if its current SHA256 matches."""
+    data=content.encode()
+    if len(data)>1048576: raise ValueError('File too large')
+    p=path(filename)
+    with LOCK:
+        if ACTIVE: raise ValueError('Finish jobs before editing')
+        if not p.is_file() or p.stat().st_size>1048576: raise ValueError('Invalid file')
+        if hashlib.sha256(p.read_bytes()).hexdigest()!=expected_sha256: raise ValueError('File changed')
+        tmp=p.parent/('.edit-'+uuid.uuid4().hex)
+        try:
+            with tmp.open('xb') as f: f.write(data)
+            os.chmod(tmp,p.stat().st_mode & 0o777)
+            os.replace(tmp,p)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return {'filename':filename,'sha256':hashlib.sha256(data).hexdigest()}
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def file_info(filename: str) -> dict:
+    p=path(filename)
+    if not p.is_file(): raise ValueError('Not a file')
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        for chunk in iter(lambda:f.read(1048576),b''): h.update(chunk)
+    return {'filename':filename,'size':p.stat().st_size,'sha256':h.hexdigest()}
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def get_resource_limits() -> dict:
+    result={'max_jobs':MAX_JOBS,'managed_jobs':len(ACTIVE)}
+    for name in ('cpu.max','memory.max','memory.current','pids.max'):
+        p=Path('/sys/fs/cgroup')/name
+        if p.exists(): result[name]=p.read_text().strip()
+    return result
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True})
+def request_update(commit_sha: str) -> dict:
+    """Request deployment of an exact reviewed Git commit. Host approval required; no shell execution."""
+    if not re.fullmatch('[0-9a-f]{40}',commit_sha): raise ValueError('Use full lowercase commit SHA')
+    with LOCK:
+        if ACTIVE: raise ValueError('Finish all jobs before requesting update')
+        p=STATE/'update-request.json'
+        with p.open('x') as f: json.dump({'commit':commit_sha},f)
+    return {'state':'awaiting_host_approval','commit':commit_sha}
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def get_update_status() -> dict:
+    p=STATE/'update-request.json'
+    if not p.exists(): return {'state':'no_pending_request'}
+    return {'state':'awaiting_host_approval','request':json.loads(p.read_text())}
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False})
+def cancel_update_request() -> dict:
+    (STATE/'update-request.json').unlink(missing_ok=True)
+    return {'state':'no_pending_request'}
 
 if __name__=='__main__':
     secret = os.environ['MCP_LOCAL_TOKEN'].encode()

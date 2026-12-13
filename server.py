@@ -12,7 +12,7 @@ DB = STATE / 'jobs.sqlite3'
 LOCK = threading.RLock()
 ACTIVE = {}
 MAX_SECONDS = int(os.getenv('MAX_JOB_SECONDS', '21600'))
-mcp = FastMCP('UAV Research Server', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
+mcp = FastMCP('Yuma Research Server', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
 
 def db(sql, args=()):
     with LOCK, sqlite3.connect(DB) as c:

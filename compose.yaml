@@ -1,0 +1,59 @@
+services:
+  research:
+    build: .
+    restart: unless-stopped
+    init: true
+    user: "${RESEARCH_UID}:${RESEARCH_GID}"
+    networks: [research_private]
+    ports:
+      - "127.0.0.1:18765:18765"
+    volumes:
+      - ./workspace:/workspace
+      - ./state:/state
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:?Set MCP_LOCAL_TOKEN}"
+      MAX_JOB_SECONDS: "21600"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 4
+    mem_limit: 16g
+    pids_limit: 256
+    shm_size: 1g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 2
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  tunnel:
+    image: ghcr.io/openai/tunnel-client:${TUNNEL_VERSION:-latest}
+    restart: unless-stopped
+    depends_on: [research]
+    networks: [research_private, tunnel_egress]
+    environment:
+      CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:?Set runtime key}"
+      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:?Set tunnel ID}"
+      MCP_SERVER_URL: http://research:18765/mcp
+      MCP_EXTRA_HEADERS: "X-Research-Token: ${MCP_LOCAL_TOKEN}"
+      MCP_OAUTH_DISCOVERY: disabled
+      LOG_LEVEL: info
+      LOG_FORMAT: json
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  research_private:
+    internal: true
+  tunnel_egress: {}

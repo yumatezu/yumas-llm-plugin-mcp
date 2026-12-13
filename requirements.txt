@@ -1,0 +1,6 @@
+mcp>=1.12,<2
+numpy<3
+pandas<3
+scipy<2
+matplotlib<4
+statsmodels<1

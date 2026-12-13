@@ -1,0 +1,161 @@
+import hmac
+import uvicorn
+from starlette.responses import PlainTextResponse
+import os, sys, platform, shutil, subprocess, sqlite3, threading, uuid, signal, time
+from pathlib import Path
+from mcp.server.fastmcp import FastMCP
+
+ROOT = Path('/workspace').resolve()
+STATE = Path('/state')
+STATE.mkdir(exist_ok=True)
+DB = STATE / 'jobs.sqlite3'
+LOCK = threading.RLock()
+ACTIVE = {}
+MAX_SECONDS = int(os.getenv('MAX_JOB_SECONDS', '21600'))
+mcp = FastMCP('UAV Research Server', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
+
+def db(sql, args=()):
+    with LOCK, sqlite3.connect(DB) as c:
+        c.row_factory = sqlite3.Row
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+db('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT, created REAL, ended REAL, code INTEGER, detail TEXT)')
+db("UPDATE jobs SET state='interrupted', ended=? WHERE state IN ('running','queued')", (time.time(),))
+
+def path(name):
+    p = (ROOT / name).resolve()
+    if not p.is_relative_to(ROOT):
+        raise ValueError('Path outside workspace')
+    return p
+
+def getjob(job_id):
+    if not db('SELECT id FROM jobs WHERE id=?', (job_id,)):
+        raise ValueError('Unknown job')
+    return STATE / job_id
+
+def command(args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT, timeout=15)
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_gpu_status() -> str:
+    return command(['nvidia-smi','--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu','--format=csv'])
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_gpu_processes() -> str:
+    return command(['nvidia-smi','--query-compute-apps=gpu_uuid,pid,process_name,used_gpu_memory','--format=csv'])
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_system_info() -> dict:
+    d = shutil.disk_usage(ROOT)
+    return {'hostname':platform.node(),'os':platform.platform(),'architecture':platform.machine(),'python_version':platform.python_version(),'cpu_count':os.cpu_count(),'disk_total_gb':round(d.total/1e9,2),'disk_free_gb':round(d.free/1e9,2),'scope':'container; disk is workspace filesystem'}
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def list_files(directory: str='.') -> list[str]:
+    return sorted(p.name + ('/' if p.is_dir() else '') for p in path(directory).iterdir())[:500]
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def read_file(filename: str, max_bytes: int=65536) -> str:
+    with path(filename).open('rb') as f:
+        return f.read(max(1,min(max_bytes,262144))).decode('utf-8',errors='replace')
+
+@mcp.tool(annotations={'readOnlyHint': False,'destructiveHint': False})
+def write_file(filename: str, content: str) -> str:
+    """Create a new workspace text file; never overwrite an existing file."""
+    if len(content.encode()) > 1048576: raise ValueError('File too large')
+    p=path(filename); p.parent.mkdir(parents=True,exist_ok=True)
+    with p.open('x') as f: f.write(content)
+    return str(p.relative_to(ROOT))
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def execute_command(command_name: str) -> str:
+    """Run an approved diagnostic: nvidia-smi, df, python-version, pip-list or uptime."""
+    allowed={'nvidia-smi':['nvidia-smi'],'df':['df','-h','/workspace'],'python-version':[sys.executable,'--version'],'pip-list':[sys.executable,'-m','pip','list'],'uptime':['uptime']}
+    if command_name not in allowed: raise ValueError('Unknown diagnostic')
+    return command(allowed[command_name])
+
+def launch(script, args, gpu, timeout):
+    p=path(script)
+    if not p.is_file() or p.suffix != '.py': raise ValueError('Use a workspace Python script')
+    if gpu not in ('','0','1','0,1'): raise ValueError('GPU must be empty, 0, 1 or 0,1')
+    timeout=max(1,min(int(timeout),MAX_SECONDS))
+    with LOCK:
+        if ACTIVE: raise ValueError('One job at a time; check list_jobs')
+        if shutil.disk_usage(ROOT).free < 5*1024**3: raise ValueError('Less than 5 GiB free')
+        jid=uuid.uuid4().hex; folder=STATE/jid; folder.mkdir()
+        env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LD_LIBRARY_PATH','NVIDIA_VISIBLE_DEVICES','NVIDIA_DRIVER_CAPABILITIES')}
+        env.update(CUDA_VISIBLE_DEVICES=gpu,PYTHONUNBUFFERED='1',JOB_ID=jid)
+        db('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'running',time.time(),None,None,script))
+        try:
+            with (folder/'output.log').open('wb') as log:
+                proc=subprocess.Popen([sys.executable,str(p),*args],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        except Exception:
+            db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
+        ACTIVE[jid]=proc
+    def wait():
+        status='completed'
+        try:
+            rc=proc.wait(timeout=timeout)
+            if rc: status='failed'
+        except subprocess.TimeoutExpired:
+            status='timed_out'; stop(proc); rc=proc.wait()
+        with LOCK:
+            if db('SELECT state FROM jobs WHERE id=?',(jid,))[0]['state']=='cancelled': status='cancelled'
+            db('UPDATE jobs SET state=?,ended=?,code=? WHERE id=?',(status,time.time(),rc,jid)); ACTIVE.pop(jid,None)
+    threading.Thread(target=wait,daemon=True).start()
+    return {'job_id':jid,'state':'running','gpu':gpu,'timeout_seconds':timeout}
+
+def stop(proc):
+    try: os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError: return
+    try: proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(proc.pid,signal.SIGKILL)
+        except ProcessLookupError: pass
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False})
+def execute_python(script: str, args: list[str]=[], timeout_seconds: int=300) -> dict:
+    """Submit a CPU Python job from an existing workspace script."""
+    return launch(script,args,'',timeout_seconds)
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False})
+def submit_gpu_job(script: str, args: list[str]=[], gpu: str='0', timeout_seconds: int=3600) -> dict:
+    """Submit a GPU job. Use only GPUs authorized by the researcher; GPU selection is not exclusive."""
+    if not gpu: raise ValueError('Specify GPU')
+    return launch(script,args,gpu,timeout_seconds)
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def get_job_status(job_id: str) -> dict:
+    getjob(job_id); return db('SELECT * FROM jobs WHERE id=?',(job_id,))[0]
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def list_jobs() -> list[dict]:
+    return db('SELECT * FROM jobs ORDER BY created DESC LIMIT 100')
+
+@mcp.tool(annotations={'readOnlyHint':True})
+def get_job_results(job_id: str, max_bytes: int=65536) -> dict:
+    folder=getjob(job_id); p=folder/'output.log'; output=''
+    if p.exists():
+        with p.open('rb') as f:
+            f.seek(max(0,p.stat().st_size-max(1,min(max_bytes,262144)))); output=f.read(262144).decode(errors='replace')
+    return {'job':get_job_status(job_id),'output_tail':output}
+
+@mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True})
+def cancel_job(job_id: str) -> dict:
+    with LOCK:
+        proc=ACTIVE.get(job_id)
+        if proc is None: return get_job_status(job_id)
+        db("UPDATE jobs SET state='cancelled' WHERE id=?",(job_id,))
+    stop(proc); return get_job_status(job_id)
+
+if __name__=='__main__':
+    secret = os.environ['MCP_LOCAL_TOKEN'].encode()
+    if len(secret) < 32: raise RuntimeError('MCP token must be at least 32 bytes')
+    app = mcp.streamable_http_app()
+    async def authenticated(scope, receive, send):
+        if scope['type'] == 'http':
+            header = dict(scope.get('headers', [])).get(b'x-research-token', b'')
+            if not hmac.compare_digest(header, secret):
+                await PlainTextResponse('Unauthorized', status_code=401)(scope, receive, send)
+                return
+        await app(scope, receive, send)
+    uvicorn.run(authenticated, host='0.0.0.0', port=18765)

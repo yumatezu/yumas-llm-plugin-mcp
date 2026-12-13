@@ -1,4 +1,6 @@
-# UAV Research MCP — Docker deployment
+# Yuma Research MCP — Docker deployment
+
+General-purpose computational research backend for ChatGPT, including GPU and CPU workloads.
 
 Assumes the existing connection uses OpenAI Secure MCP Tunnel. If not, adapt the tunnel service to the actual provider before starting. Do not expose the MCP port publicly.
 

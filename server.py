@@ -11,6 +11,8 @@ from mcp.server.fastmcp import FastMCP
 LOGGER = logging.getLogger('uvicorn.error')
 ENGINEERING_PYTHON = Path('/opt/engineering/bin/python')
 ENGINEERING_MANIFEST = Path('/opt/research/engineering-manifest.json')
+CADQUERY_PYTHON = Path('/opt/cadquery/bin/python')
+CADQUERY_MANIFEST = Path('/opt/research/cadquery-manifest.json')
 ROOT = Path('/workspace').resolve()
 STATE = Path('/state')
 STATE.mkdir(exist_ok=True)
@@ -84,13 +86,15 @@ def execute_command(command_name: str) -> str:
 def runtime_python(runtime, gpu):
     if runtime == 'research':
         return Path(sys.executable)
-    if runtime != 'engineering':
-        raise ValueError('Runtime must be research or engineering')
+    interpreters = {'engineering': ENGINEERING_PYTHON, 'cadquery': CADQUERY_PYTHON}
+    if runtime not in interpreters:
+        raise ValueError('Runtime must be research, engineering or cadquery')
     if gpu:
-        raise ValueError('Engineering runtime is CPU-only; use research for CUDA')
-    if not ENGINEERING_PYTHON.is_file() or not os.access(ENGINEERING_PYTHON, os.X_OK):
-        raise ValueError('Engineering runtime is not installed')
-    return ENGINEERING_PYTHON
+        raise ValueError('Engineering/CadQuery runtime is CPU-only; use research for CUDA')
+    interpreter = interpreters[runtime]
+    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+        raise ValueError(f'{runtime} runtime is not installed')
+    return interpreter
 
 
 def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
@@ -107,7 +111,7 @@ def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
         jid=uuid.uuid4().hex; folder=STATE/jid; folder.mkdir()
         env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LD_LIBRARY_PATH','NVIDIA_VISIBLE_DEVICES','NVIDIA_DRIVER_CAPABILITIES')}
         env.update(CUDA_VISIBLE_DEVICES=gpu,PYTHONUNBUFFERED='1',JOB_ID=jid)
-        if runtime == 'engineering':
+        if runtime in ('engineering', 'cadquery'):
             env.pop('LD_LIBRARY_PATH', None)
             env['PATH'] = str(interpreter.parent) + ':' + env.get('PATH', os.defpath)
             env['MPLBACKEND'] = 'Agg'
@@ -316,21 +320,29 @@ def validate_simulation(case: str) -> dict:
 @mcp.tool(annotations={'readOnlyHint': False, 'destructiveHint': False})
 def submit_simulation(case: str, timeout_seconds: int = 300, gpu: str = '',
                       runtime: str = 'research') -> dict:
-    """Run a trusted Python case. research supports authorized GPUs; engineering is CPU-only."""
+    """Run a trusted Python case. research supports authorized GPUs; engineering and cadquery are CPU-only."""
     return launch(f'simulations/{case}/simulate.py', [], gpu, timeout_seconds,
                   inputs=case_inputs(case), runtime=runtime)
 
 
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_engineering_status() -> dict:
-    """Report the installed engineering Python and its build-time smoke test."""
-    if not ENGINEERING_PYTHON.is_file() or not os.access(ENGINEERING_PYTHON, os.X_OK):
-        return {'available': False, 'reason': 'Engineering interpreter is unavailable'}
-    if not ENGINEERING_MANIFEST.is_file():
-        return {'available': False, 'reason': 'Engineering smoke-test manifest is missing'}
-    manifest = json.loads(ENGINEERING_MANIFEST.read_text())
-    return {'available': manifest.get('status') == 'passed',
-            'interpreter': str(ENGINEERING_PYTHON), 'build_test': manifest}
+    """Report the installed independent engineering runtimes and build-time smoke tests."""
+    runtimes = {}
+    for name, interpreter, manifest_path in (
+        ('engineering', ENGINEERING_PYTHON, ENGINEERING_MANIFEST),
+        ('cadquery', CADQUERY_PYTHON, CADQUERY_MANIFEST),
+    ):
+        if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+            runtimes[name] = {'available': False, 'reason': 'Interpreter is unavailable'}
+        elif not manifest_path.is_file():
+            runtimes[name] = {'available': False, 'reason': 'Smoke-test manifest is missing'}
+        else:
+            manifest = json.loads(manifest_path.read_text())
+            runtimes[name] = {'available': manifest.get('status') == 'passed',
+                              'interpreter': str(interpreter), 'build_test': manifest}
+    return {'available': all(item['available'] for item in runtimes.values()),
+            'runtimes': runtimes}
 
 
 @mcp.tool(annotations={'readOnlyHint': True})

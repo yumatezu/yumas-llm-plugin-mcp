@@ -2,16 +2,25 @@ ARG TUNNEL_VERSION=latest
 FROM ghcr.io/openai/tunnel-client:${TUNNEL_VERSION} AS tunnel
 # Engineering uses an independent conda environment so CAD/native libraries
 # cannot change the main MCP/CUDA Python packages.
-FROM mambaorg/micromamba:git-79bf814-ubuntu24.04 AS engineering
+FROM mambaorg/micromamba:git-79bf814-ubuntu24.04 AS engineering-base
 USER root
+
+# OpenVSP and CadQuery require incompatible VTK versions. Keep them in
+# separate prefixes and select the appropriate interpreter for each job.
+FROM engineering-base AS engineering
 RUN micromamba create --yes --prefix /opt/engineering --override-channels \
     -c conda-forge -c timryanb/label/no_graphics \
     'python=3.10' 'numpy=1.26.4' 'scipy=1.11.4' 'pandas=2.2.3' \
-    'matplotlib-base=3.8' 'cadquery=2.5.2' pip setuptools wheel \
+    'matplotlib-base=3.8' pip setuptools wheel \
     'timryanb/label/no_graphics::openvsp=3.41.0=py310_no_graphics_hdfb0524_100' \
     && micromamba clean --all --yes
 RUN /opt/engineering/bin/python -m pip install --no-cache-dir --no-deps --no-build-isolation \
     'https://github.com/kegiljarhus/pyBEMT/archive/c5c7b6bb990f26e7fddafb8dca1199f1b5649bde.tar.gz'
+
+FROM engineering-base AS cadquery
+RUN micromamba create --yes --prefix /opt/cadquery --override-channels \
+    -c conda-forge 'python=3.10' 'numpy=1.26.4' 'cadquery=2.5.2' \
+    && micromamba clean --all --yes
 
 FROM python:3.10-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git procps libgl1 libglib2.0-0 zlib1g && rm -rf /var/lib/apt/lists/*
@@ -26,10 +35,12 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt && pip check
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
 RUN install -d -m 0755 /var/log/research
 COPY --from=engineering /opt/engineering /opt/engineering
+COPY --from=cadquery /opt/cadquery /opt/cadquery
 COPY engineering_smoke.py /opt/research/engineering_smoke.py
 # Fail the build before replacing the live service if any dependency or
 # representative operation is broken in the final runtime image.
-RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --manifest /opt/research/engineering-manifest.json
+RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --component openvsp --manifest /opt/research/engineering-manifest.json \
+    && /opt/cadquery/bin/python /opt/research/engineering_smoke.py --component cadquery --manifest /opt/research/cadquery-manifest.json
 COPY server.py supervisor.py service_logs.py /opt/research/
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research

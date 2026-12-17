@@ -90,54 +90,66 @@ retroactively imported. Avoid `docker compose down -v` to retain service logs.
 Run `python test_service_logs.py` and `python test_simulations.py` from a
 checkout with MCP dependencies installed.
 
-## Headless engineering runtime
+## Headless engineering runtimes
 
-The image contains a second Python environment at `/opt/engineering`.
-It is built independently of the existing CUDA/PyTorch environment, within
-the same research container. It uses Python 3.10, CadQuery 2.5.2, OpenVSP
-3.41.0 (the community `timryanb/label/no_graphics` Linux x86-64 conda build),
-and pyBEMT 0.1.0 from the upstream commit
-`c5c7b6bb990f26e7fddafb8dca1199f1b5649bde`. NumPy and SciPy are pinned to compatible 1.x versions.
-This is a CPU-only engineering environment; the existing research runtime
-and GPU submission behavior remain unchanged.
+The image contains two independent CPU-only Python 3.10 environments
+besides the existing research/CUDA Python. OpenVSP 3.41.0 requires VTK
+9.3.1, while CadQuery 2.5.2 (OCP 7.7.2) requires VTK 9.2.6. They cannot
+share a conda environment, so the Dockerfile builds them separately:
 
-The Docker build runs `engineering_smoke.py` in the final image. It
-checks a known CAD solid volume, writes STEP and STL files, generates
-an OpenVSP POD geometry file and checks pyBEMT airfoil interpolation
-and solver import. These are installation smoke tests, not validated
-fluid, structural or acoustic simulations. The build fails if a check
-fails. The image also records the results in
-`/opt/research/engineering-manifest.json`. No additional service, privileged
-mode, Docker socket or host mounts are introduced.
+- `/opt/engineering`: OpenVSP 3.41.0 (community
+  `timryanb/label/no_graphics` Linux x86-64 conda build), pyBEMT 0.1.0
+  (upstream commit `c5c7b6bb990f26e7fddafb8dca1199f1b5649bde`),
+  NumPy, SciPy, pandas and Matplotlib.
+- `/opt/cadquery`: CadQuery 2.5.2 and its native library dependencies.
+
+Both prefixes are included in the same research container.
+The Docker build runs a separate smoke check under each interpreter.
+It checks a known CAD solid volume and STEP/STL exports, an OpenVSP
+POD geometry file and pyBEMT airfoil interpolation and solver import.
+These are installation smoke tests, not validated fluid, structural
+or acoustic simulations. If a check fails, the build fails before
+the live server can be replaced. The results are written to
+`/opt/research/engineering-manifest.json` and
+`/opt/research/cadquery-manifest.json`. No additional service,
+privileged mode, Docker socket or host mounts are introduced.
 
 ### MCP usage
 
-- `get_engineering_status()` reports the engineering runtime availability,
-  installed package versions and build-time smoke results.
-- `submit_simulation(case="demo", runtime="engineering", timeout_seconds=300)`
-  selects the CPU-only engineering interpreter.
-- The default `runtime="research"` preserves the existing Python/CUDA setup.
-  A GPU selection with `runtime="engineering"` is rejected.
-- The selected runtime and interpreter path are recorded in each run's
-  `runtime.json`, alongside the captured inputs.
+- `get_engineering_status()` reports the availability, versions
+  and build-time smoke results of each runtime.
+- `submit_simulation(case="demo", runtime="engineering")` selects
+  OpenVSP/pyBEMT.
+- `submit_simulation(case="demo", runtime="cadquery")` selects CadQuery.
+- The default `runtime="research"` preserves the existing Python/CUDA
+  setup. A GPU selection with either engineering runtime is rejected.
+- The selected runtime and interpreter path are recorded in each
+  run's `runtime.json` alongside captured inputs.
 
-To exercise the installed tools using MCP, create
-`simulations/engineering-smoke/config.json` containing `{}` and
-`simulations/engineering-smoke/simulate.py` containing:
+For a live smoke test, create a simulation case with a
+`config.json` containing `{"component":"openvsp"}` and a
+`simulate.py` containing:
 
 ```python
-import subprocess, sys
+import json, subprocess, sys
+from pathlib import Path
 
+component = json.loads(Path("config.json").read_text())["component"]
 subprocess.run([
     sys.executable, "/opt/research/engineering_smoke.py",
-    "--output-dir", "output"
+    "--component", component, "--output-dir", "output"
 ], check=True)
 ```
 
-Then validate the case and submit it with the engineering runtime.
-Retrieve its status, log and STEP/STL/VSP3 outputs as for any simulation.
-This build stage downloads packages from Docker Hub, conda-forge,
-the OpenVSP community channel and GitHub; the server host must have
+Run that case with `runtime="engineering"`. For the CadQuery
+test, use a second case with `{"component":"cadquery"}` and
+`runtime="cadquery"`. Retrieve its status, logs and model
+files as for any other simulation. The two environments can exchange
+files through the workspace. Do not import both native packages in
+one Python process.
+
+The build downloads packages from Docker Hub, conda-forge,
+the OpenVSP community channel and GitHub. The server host must have
 network access and adequate disk space during the build. Top-level
-versions are pinned; transitive conda dependencies are resolved at build
+versions are pinned; transitive dependencies are resolved at build
 time. OpenFOAM and acoustic solvers are not included yet.

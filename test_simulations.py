@@ -64,22 +64,27 @@ class SimulationTests(unittest.TestCase):
                            "assert os.environ.get('MPLBACKEND') == 'Agg'\n")
         with patch.object(s, 'ENGINEERING_PYTHON', Path(sys.executable)), \
              patch.object(s, 'ENGINEERING_MANIFEST', manifest), \
+             patch.object(s, 'CADQUERY_PYTHON', Path(sys.executable)), \
+             patch.object(s, 'CADQUERY_MANIFEST', manifest), \
              patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(10**11, 0, 10**11)):
             self.assertTrue(s.get_engineering_status()['available'])
-            with self.assertRaisesRegex(ValueError, 'CPU-only'):
-                s.submit_simulation('demo', gpu='0', runtime='engineering')
-            result = s.submit_simulation('demo', runtime='engineering')
-            self.assertEqual(result['runtime'], 'engineering')
-            jid = result['job_id']
-            for _ in range(200):
-                status = s.get_simulation_status(jid)
-                if status['job']['state'] != 'running':
-                    break
-                time.sleep(0.025)
-            self.assertEqual(status['job']['state'], 'completed')
-            output = s.ROOT / status['output_dir']
-            self.assertEqual((output / 'value.txt').read_text(), sys.executable)
-            self.assertEqual(json.loads((output.parent / 'runtime.json').read_text())['runtime'], 'engineering')
+            for runtime in ('engineering', 'cadquery'):
+                with self.subTest(runtime=runtime):
+                    self.assertTrue(s.get_engineering_status()['runtimes'][runtime]['available'])
+                    with self.assertRaisesRegex(ValueError, 'CPU-only'):
+                        s.submit_simulation('demo', gpu='0', runtime=runtime)
+                    result = s.submit_simulation('demo', runtime=runtime)
+                    self.assertEqual(result['runtime'], runtime)
+                    jid = result['job_id']
+                    for _ in range(200):
+                        status = s.get_simulation_status(jid)
+                        if status['job']['state'] != 'running':
+                            break
+                        time.sleep(0.025)
+                    self.assertEqual(status['job']['state'], 'completed')
+                    output = s.ROOT / status['output_dir']
+                    self.assertEqual((output / 'value.txt').read_text(), sys.executable)
+                    self.assertEqual(json.loads((output.parent / 'runtime.json').read_text())['runtime'], runtime)
         with patch.object(s, 'ENGINEERING_PYTHON', self.case / 'missing'):
             self.assertFalse(s.get_engineering_status()['available'])
             with self.assertRaisesRegex(ValueError, 'not installed'):

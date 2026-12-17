@@ -89,3 +89,55 @@ retroactively imported. Avoid `docker compose down -v` to retain service logs.
 
 Run `python test_service_logs.py` and `python test_simulations.py` from a
 checkout with MCP dependencies installed.
+
+## Headless engineering runtime
+
+The image contains a second Python environment at `/opt/engineering`.
+It is built independently of the existing CUDA/PyTorch environment, within
+the same research container. It uses Python 3.10, CadQuery 2.5.2, OpenVSP
+3.41.0 (the community `timryanb/label/no_graphics` Linux x86-64 conda build),
+and pyBEMT 0.1.0 from the upstream commit
+`c5c7b6bb990f26e7fddafb8dca1199f1b5649bde`. NumPy and SciPy are pinned to compatible 1.x versions.
+This is a CPU-only engineering environment; the existing research runtime
+and GPU submission behavior remain unchanged.
+
+The Docker build runs `engineering_smoke.py` in the final image. It
+checks a known CAD solid volume, writes STEP and STL files, generates
+an OpenVSP POD geometry file and checks pyBEMT airfoil interpolation
+and solver import. These are installation smoke tests, not validated
+fluid, structural or acoustic simulations. The build fails if a check
+fails. The image also records the results in
+`/opt/research/engineering-manifest.json`. No additional service, privileged
+mode, Docker socket or host mounts are introduced.
+
+### MCP usage
+
+- `get_engineering_status()` reports the engineering runtime availability,
+  installed package versions and build-time smoke results.
+- `submit_simulation(case="demo", runtime="engineering", timeout_seconds=300)`
+  selects the CPU-only engineering interpreter.
+- The default `runtime="research"` preserves the existing Python/CUDA setup.
+  A GPU selection with `runtime="engineering"` is rejected.
+- The selected runtime and interpreter path are recorded in each run's
+  `runtime.json`, alongside the captured inputs.
+
+To exercise the installed tools using MCP, create
+`simulations/engineering-smoke/config.json` containing `{}` and
+`simulations/engineering-smoke/simulate.py` containing:
+
+```python
+import subprocess, sys
+
+subprocess.run([
+    sys.executable, "/opt/research/engineering_smoke.py",
+    "--output-dir", "output"
+], check=True)
+```
+
+Then validate the case and submit it with the engineering runtime.
+Retrieve its status, log and STEP/STL/VSP3 outputs as for any simulation.
+This build stage downloads packages from Docker Hub, conda-forge,
+the OpenVSP community channel and GitHub; the server host must have
+network access and adequate disk space during the build. Top-level
+versions are pinned; transitive conda dependencies are resolved at build
+time. OpenFOAM and acoustic solvers are not included yet.

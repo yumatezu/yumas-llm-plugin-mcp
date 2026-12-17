@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 import importlib.util
 import shutil
+import sys
+import json
 
 
 class SimulationTests(unittest.TestCase):
@@ -35,7 +37,7 @@ class SimulationTests(unittest.TestCase):
         s = self.server
         tools = {t.name for t in asyncio.run(s.mcp.list_tools())}
         self.assertTrue({'list_simulations', 'validate_simulation', 'submit_simulation',
-                         'get_simulation_status', 'get_service_logs'} <= tools)
+                         'get_simulation_status', 'get_service_logs', 'get_engineering_status'} <= tools)
         self.assertEqual(s.list_simulations(), ['demo'])
         self.assertEqual(len(s.validate_simulation('demo')['sha256']), 2)
         with patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(10**11, 0, 10**11)):
@@ -50,6 +52,40 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(status['files'], ['value.txt'])
         self.assertEqual((s.ROOT / status['output_dir'] / 'value.txt').read_text(), '81')
         self.assertIn('done', s.get_job_results(jid)['output_tail'])
+
+    def test_engineering_runtime(self):
+        s = self.server
+        manifest = self.case / 'manifest.json'
+        manifest.write_text(json.dumps({'status': 'passed', 'checks': {}}))
+        original = self.case / 'simulate.py'
+        original.write_text("import os, sys\nfrom pathlib import Path\n"
+                           "Path('output/value.txt').write_text(sys.executable)\n"
+                           "assert os.environ.get('CUDA_VISIBLE_DEVICES') == ''\n"
+                           "assert os.environ.get('MPLBACKEND') == 'Agg'\n")
+        with patch.object(s, 'ENGINEERING_PYTHON', Path(sys.executable)), \
+             patch.object(s, 'ENGINEERING_MANIFEST', manifest), \
+             patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(10**11, 0, 10**11)):
+            self.assertTrue(s.get_engineering_status()['available'])
+            with self.assertRaisesRegex(ValueError, 'CPU-only'):
+                s.submit_simulation('demo', gpu='0', runtime='engineering')
+            result = s.submit_simulation('demo', runtime='engineering')
+            self.assertEqual(result['runtime'], 'engineering')
+            jid = result['job_id']
+            for _ in range(200):
+                status = s.get_simulation_status(jid)
+                if status['job']['state'] != 'running':
+                    break
+                time.sleep(0.025)
+            self.assertEqual(status['job']['state'], 'completed')
+            output = s.ROOT / status['output_dir']
+            self.assertEqual((output / 'value.txt').read_text(), sys.executable)
+            self.assertEqual(json.loads((output.parent / 'runtime.json').read_text())['runtime'], 'engineering')
+        with patch.object(s, 'ENGINEERING_PYTHON', self.case / 'missing'):
+            self.assertFalse(s.get_engineering_status()['available'])
+            with self.assertRaisesRegex(ValueError, 'not installed'):
+                s.submit_simulation('demo', runtime='engineering')
+        with self.assertRaisesRegex(ValueError, 'Runtime must be'):
+            s.submit_simulation('demo', runtime='arbitrary')
 
     def test_rejections(self):
         s = self.server

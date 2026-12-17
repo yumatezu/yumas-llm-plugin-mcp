@@ -9,6 +9,8 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 LOGGER = logging.getLogger('uvicorn.error')
+ENGINEERING_PYTHON = Path('/opt/engineering/bin/python')
+ENGINEERING_MANIFEST = Path('/opt/research/engineering-manifest.json')
 ROOT = Path('/workspace').resolve()
 STATE = Path('/state')
 STATE.mkdir(exist_ok=True)
@@ -79,7 +81,20 @@ def execute_command(command_name: str) -> str:
     if command_name not in allowed: raise ValueError('Unknown diagnostic')
     return command(allowed[command_name])
 
-def launch(script, args, gpu, timeout, *, inputs=None):
+def runtime_python(runtime, gpu):
+    if runtime == 'research':
+        return Path(sys.executable)
+    if runtime != 'engineering':
+        raise ValueError('Runtime must be research or engineering')
+    if gpu:
+        raise ValueError('Engineering runtime is CPU-only; use research for CUDA')
+    if not ENGINEERING_PYTHON.is_file() or not os.access(ENGINEERING_PYTHON, os.X_OK):
+        raise ValueError('Engineering runtime is not installed')
+    return ENGINEERING_PYTHON
+
+
+def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
+    interpreter = runtime_python(runtime, gpu)
     p=path(script)
     if not p.is_file() or p.suffix != '.py': raise ValueError('Use a workspace Python script')
     if gpu not in ('','0','1','0,1'): raise ValueError('GPU must be empty, 0, 1 or 0,1')
@@ -92,6 +107,10 @@ def launch(script, args, gpu, timeout, *, inputs=None):
         jid=uuid.uuid4().hex; folder=STATE/jid; folder.mkdir()
         env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LD_LIBRARY_PATH','NVIDIA_VISIBLE_DEVICES','NVIDIA_DRIVER_CAPABILITIES')}
         env.update(CUDA_VISIBLE_DEVICES=gpu,PYTHONUNBUFFERED='1',JOB_ID=jid)
+        if runtime == 'engineering':
+            env.pop('LD_LIBRARY_PATH', None)
+            env['PATH'] = str(interpreter.parent) + ':' + env.get('PATH', os.defpath)
+            env['MPLBACKEND'] = 'Agg'
         db('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'running',time.time(),None,None,'simulation:' + script if inputs is not None else script))
         try:
             cwd = ROOT
@@ -105,13 +124,14 @@ def launch(script, args, gpu, timeout, *, inputs=None):
                 for filename, content in inputs.items():
                     (cwd / filename).write_bytes(content)
                 p = cwd / 'simulate.py'
+                (cwd / 'runtime.json').write_text(json.dumps({'runtime': runtime, 'python': str(interpreter)}))
             with (folder/'output.log').open('wb') as log:
-                proc=subprocess.Popen([sys.executable,str(p),*args],cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                proc=subprocess.Popen([str(interpreter),str(p),*args],cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         except Exception:
             db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
         ACTIVE[jid]=proc
         JOB_GPUS[jid]=gpu
-        LOGGER.info("Job %s started (gpu=%s)", jid, gpu or "cpu")
+        LOGGER.info("Job %s started (gpu=%s, runtime=%s)", jid, gpu or "cpu", runtime)
     def wait():
         status='completed'
         try:
@@ -124,7 +144,7 @@ def launch(script, args, gpu, timeout, *, inputs=None):
             db('UPDATE jobs SET state=?,ended=?,code=? WHERE id=?',(status,time.time(),rc,jid)); ACTIVE.pop(jid,None); JOB_GPUS.pop(jid,None)
             LOGGER.info('Job %s finished: state=%s exit=%s', jid, status, rc)
     threading.Thread(target=wait,daemon=True).start()
-    return {'job_id':jid,'state':'running','gpu':gpu,'timeout_seconds':timeout}
+    return {'job_id':jid,'state':'running','gpu':gpu,'timeout_seconds':timeout,'runtime':runtime}
 
 def stop(proc):
     try: os.killpg(proc.pid,signal.SIGTERM)
@@ -294,10 +314,23 @@ def validate_simulation(case: str) -> dict:
 
 
 @mcp.tool(annotations={'readOnlyHint': False, 'destructiveHint': False})
-def submit_simulation(case: str, timeout_seconds: int = 300, gpu: str = '') -> dict:
-    """Run a trusted self-contained Python case. CPU by default. Use only authorized GPUs."""
+def submit_simulation(case: str, timeout_seconds: int = 300, gpu: str = '',
+                      runtime: str = 'research') -> dict:
+    """Run a trusted Python case. research supports authorized GPUs; engineering is CPU-only."""
     return launch(f'simulations/{case}/simulate.py', [], gpu, timeout_seconds,
-                  inputs=case_inputs(case))
+                  inputs=case_inputs(case), runtime=runtime)
+
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_engineering_status() -> dict:
+    """Report the installed engineering Python and its build-time smoke test."""
+    if not ENGINEERING_PYTHON.is_file() or not os.access(ENGINEERING_PYTHON, os.X_OK):
+        return {'available': False, 'reason': 'Engineering interpreter is unavailable'}
+    if not ENGINEERING_MANIFEST.is_file():
+        return {'available': False, 'reason': 'Engineering smoke-test manifest is missing'}
+    manifest = json.loads(ENGINEERING_MANIFEST.read_text())
+    return {'available': manifest.get('status') == 'passed',
+            'interpreter': str(ENGINEERING_PYTHON), 'build_test': manifest}
 
 
 @mcp.tool(annotations={'readOnlyHint': True})

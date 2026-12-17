@@ -1,4 +1,6 @@
 import hmac
+import logging
+from service_logs import read_service_logs
 import base64, hashlib, re, json
 import uvicorn
 from starlette.responses import PlainTextResponse
@@ -6,6 +8,7 @@ import os, sys, platform, shutil, subprocess, sqlite3, threading, uuid, signal, 
 from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
+LOGGER = logging.getLogger('uvicorn.error')
 ROOT = Path('/workspace').resolve()
 STATE = Path('/state')
 STATE.mkdir(exist_ok=True)
@@ -108,6 +111,7 @@ def launch(script, args, gpu, timeout, *, inputs=None):
             db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
         ACTIVE[jid]=proc
         JOB_GPUS[jid]=gpu
+        LOGGER.info("Job %s started (gpu=%s)", jid, gpu or "cpu")
     def wait():
         status='completed'
         try:
@@ -118,6 +122,7 @@ def launch(script, args, gpu, timeout, *, inputs=None):
         with LOCK:
             if db('SELECT state FROM jobs WHERE id=?',(jid,))[0]['state']=='cancelled': status='cancelled'
             db('UPDATE jobs SET state=?,ended=?,code=? WHERE id=?',(status,time.time(),rc,jid)); ACTIVE.pop(jid,None); JOB_GPUS.pop(jid,None)
+            LOGGER.info('Job %s finished: state=%s exit=%s', jid, status, rc)
     threading.Thread(target=wait,daemon=True).start()
     return {'job_id':jid,'state':'running','gpu':gpu,'timeout_seconds':timeout}
 
@@ -310,6 +315,13 @@ def get_simulation_status(job_id: str) -> dict:
             'files': files[:100], 'truncated': len(files) > 100}
 
 
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_service_logs(component: str = 'mcp', lines: int = 100,
+                     max_bytes: int = 65536) -> dict:
+    """Read recent MCP, tunnel or supervisor logs. Bounded and read-only."""
+    return read_service_logs(component, lines, max_bytes)
+
+
 if __name__=='__main__':
     secret = os.environ['MCP_LOCAL_TOKEN'].encode()
     if len(secret) < 32: raise RuntimeError('MCP token must be at least 32 bytes')
@@ -320,5 +332,23 @@ if __name__=='__main__':
             if not hmac.compare_digest(header, secret):
                 await PlainTextResponse('Unauthorized', status_code=401)(scope, receive, send)
                 return
-        await app(scope, receive, send)
+        if scope['type'] != 'http':
+            await app(scope, receive, send)
+            return
+        request_id = uuid.uuid4().hex[:12]
+        started = time.monotonic()
+        response_code = None
+        LOGGER.info("MCP HTTP %s started (%s)", request_id, scope.get('method', 'unknown'))
+
+        async def logged_send(message):
+            nonlocal response_code
+            if message['type'] == 'http.response.start':
+                response_code = message['status']
+            await send(message)
+
+        try:
+            await app(scope, receive, logged_send)
+        finally:
+            LOGGER.info("MCP HTTP %s ended: status=%s duration=%.3fs",
+                        request_id, response_code, time.monotonic() - started)
     uvicorn.run(authenticated, host='0.0.0.0', port=18765)

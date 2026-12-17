@@ -35,7 +35,7 @@ class SimulationTests(unittest.TestCase):
         s = self.server
         tools = {t.name for t in asyncio.run(s.mcp.list_tools())}
         self.assertTrue({'list_simulations', 'validate_simulation', 'submit_simulation',
-                         'get_simulation_status'} <= tools)
+                         'get_simulation_status', 'get_service_logs'} <= tools)
         self.assertEqual(s.list_simulations(), ['demo'])
         self.assertEqual(len(s.validate_simulation('demo')['sha256']), 2)
         with patch.object(shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(10**11, 0, 10**11)):

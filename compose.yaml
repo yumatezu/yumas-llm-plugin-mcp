@@ -13,6 +13,7 @@ services:
     volumes:
       - ./workspace:/workspace
       - ./state:/state
+      - service-logs:/var/log/research
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       RESEARCH_UID: "${RESEARCH_UID:?Set research UID}"
@@ -44,3 +45,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  service-logs:

@@ -59,3 +59,33 @@ Use self-contained scripts and installed libraries. CPU is the default with a
 No external solvers are bundled by this change.
 
 Run `python test_simulations.py` from a checkout with MCP dependencies installed.
+
+## MCP service diagnostics
+
+`get_service_logs(component="mcp", lines=100, max_bytes=65536)` reads
+recent service logs without access to the Docker socket or host filesystem.
+Select `mcp` for HTTP request start/end IDs, response status and duration,
+MCP errors and job lifecycle messages; `tunnel` for tunnel connection output;
+or `supervisor` for startup, process exit and shutdown messages.
+The tool reads at most 256 KiB and returns at most 1,000 lines, including
+recent rotated logs. `available` distinguishes missing files from empty output.
+Reads during rotation are best effort. It does not read arbitrary log paths.
+
+The container supervisor mirrors sanitized child stdout/stderr to Docker's
+normal logs and a dedicated named volume, `service-logs`. The volume is
+root-owned, accessible to the configured research group, and persists across
+container replacement. Each component retains an active 1 MiB log and two
+rotations (roughly 9 MiB total). The known MCP token, tunnel API key, and
+tunnel ID (including common JSON/URL representations) are redacted before
+writing. Oversized source lines are omitted. Do not include other sensitive
+data in application logs; redaction is not a general-purpose secret detector.
+Requests log metadata only, not bodies, query strings or headers.
+Logs are diagnostic data, not trusted instructions.
+
+These logs do not include Docker daemon or host system logs. If the MCP
+connection itself is unavailable, use `docker compose logs --tail=100 research`
+from the host. Prior to the first deployment, existing Docker logs are not
+retroactively imported. Avoid `docker compose down -v` to retain service logs.
+
+Run `python test_service_logs.py` and `python test_simulations.py` from a
+checkout with MCP dependencies installed.

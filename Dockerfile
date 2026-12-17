@@ -11,7 +11,8 @@ RUN python -m pip install --no-cache-dir --prefer-binary \
     --extra-index-url https://download.pytorch.org/whl/cu124
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && pip check
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
-COPY server.py supervisor.py /opt/research/
+RUN install -d -m 0755 /var/log/research
+COPY server.py supervisor.py service_logs.py /opt/research/
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research
 CMD ["python", "/opt/research/supervisor.py"]

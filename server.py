@@ -76,7 +76,7 @@ def execute_command(command_name: str) -> str:
     if command_name not in allowed: raise ValueError('Unknown diagnostic')
     return command(allowed[command_name])
 
-def launch(script, args, gpu, timeout):
+def launch(script, args, gpu, timeout, *, inputs=None):
     p=path(script)
     if not p.is_file() or p.suffix != '.py': raise ValueError('Use a workspace Python script')
     if gpu not in ('','0','1','0,1'): raise ValueError('GPU must be empty, 0, 1 or 0,1')
@@ -89,10 +89,21 @@ def launch(script, args, gpu, timeout):
         jid=uuid.uuid4().hex; folder=STATE/jid; folder.mkdir()
         env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LD_LIBRARY_PATH','NVIDIA_VISIBLE_DEVICES','NVIDIA_DRIVER_CAPABILITIES')}
         env.update(CUDA_VISIBLE_DEVICES=gpu,PYTHONUNBUFFERED='1',JOB_ID=jid)
-        db('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'running',time.time(),None,None,script))
+        db('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'running',time.time(),None,None,'simulation:' + script if inputs is not None else script))
         try:
+            cwd = ROOT
+            if inputs is not None:
+                base = ROOT / 'simulation-runs'
+                if path(base) != base:
+                    raise ValueError('Linked run directory')
+                cwd = base / jid
+                cwd.mkdir(parents=True)
+                (cwd / 'output').mkdir()
+                for filename, content in inputs.items():
+                    (cwd / filename).write_bytes(content)
+                p = cwd / 'simulate.py'
             with (folder/'output.log').open('wb') as log:
-                proc=subprocess.Popen([sys.executable,str(p),*args],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                proc=subprocess.Popen([sys.executable,str(p),*args],cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         except Exception:
             db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
         ACTIVE[jid]=proc
@@ -230,6 +241,74 @@ def get_update_status() -> dict:
 def cancel_update_request() -> dict:
     (STATE/'update-request.json').unlink(missing_ok=True)
     return {'state':'no_pending_request'}
+
+# Simulation cases are trusted workspace programs, just like execute_python jobs.
+def case_dir(name):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
+        raise ValueError('Invalid case name')
+    folder = ROOT / 'simulations' / name
+    if path(folder) != folder or not folder.is_dir():
+        raise ValueError('Unknown or linked case')
+    return folder
+
+
+def case_inputs(name):
+    folder = case_dir(name)
+    data = {}
+    for filename in ('simulate.py', 'config.json'):
+        source = folder / filename
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f'Missing or linked {filename}')
+        with source.open('rb') as stream:
+            content = stream.read(1048577)
+        if len(content) > 1048576:
+            raise ValueError(f'{filename} exceeds 1 MiB')
+        data[filename] = content
+    compile(data['simulate.py'], 'simulate.py', 'exec')
+    if not isinstance(json.loads(data['config.json']), dict):
+        raise ValueError('Expected a JSON object')
+    return data
+
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def list_simulations() -> list[str]:
+    """List up to 500 candidate case directories under simulations/."""
+    base = path('simulations')
+    if base != ROOT / 'simulations' or not base.is_dir():
+        return []
+    return sorted(p.name for p in base.iterdir() if not p.is_symlink()
+                  and p.is_dir() and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', p.name))[:500]
+
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def validate_simulation(case: str) -> dict:
+    """Check script syntax and JSON object format without running the case."""
+    inputs = case_inputs(case)
+    return {'case': case, 'sha256': {k: hashlib.sha256(v).hexdigest()
+                                    for k, v in inputs.items()}}
+
+
+@mcp.tool(annotations={'readOnlyHint': False, 'destructiveHint': False})
+def submit_simulation(case: str, timeout_seconds: int = 300, gpu: str = '') -> dict:
+    """Run a trusted self-contained Python case. CPU by default. Use only authorized GPUs."""
+    return launch(f'simulations/{case}/simulate.py', [], gpu, timeout_seconds,
+                  inputs=case_inputs(case))
+
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_simulation_status(job_id: str) -> dict:
+    """Return simulation job state and up to 100 top-level output filenames."""
+    job = get_job_status(job_id)
+    if not re.fullmatch(r'simulation:simulations/[A-Za-z0-9_-]+/simulate\.py', job['detail'] or ''):
+        raise ValueError('Not a simulation job')
+    folder = ROOT / 'simulation-runs' / job_id
+    output = folder / 'output'
+    if path(output) != output or not output.is_dir():
+        raise ValueError('Missing or linked output directory')
+    files = sorted(p.name for p in output.iterdir() if not p.is_symlink() and p.is_file())
+    return {'job': job, 'output_dir': str(output.relative_to(ROOT)),
+            'files': files[:100], 'truncated': len(files) > 100}
+
 
 if __name__=='__main__':
     secret = os.environ['MCP_LOCAL_TOKEN'].encode()

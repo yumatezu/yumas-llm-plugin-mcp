@@ -3,3 +3,4 @@
 !requirements.txt
 !server.py
 !supervisor.py
+!service_logs.py

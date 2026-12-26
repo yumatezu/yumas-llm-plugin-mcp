@@ -130,17 +130,17 @@ class SupervisorTests(unittest.TestCase):
                 env.update(CONTROL_PLANE_API_KEY="key", CONTROL_PLANE_TUNNEL_ID="id")
             else:
                 env["CHATGPT_ENABLED"] = "false"
-            with patch.dict(os.environ, env, clear=True), patch("supervisor.Path.mkdir"), \
+            with patch.dict(os.environ, env, clear=True), patch("supervisor.validate_collectors"), patch("supervisor.Path.mkdir"), \
                     patch("supervisor.os.chown"), patch("supervisor.signal.signal"), \
                     patch("supervisor.threading.Thread"), patch("supervisor.subprocess.Popen") as launch:
                 launch.return_value.poll.return_value = 0
                 supervisor.main(Mock())
-                self.assertEqual(launch.call_count, 1 + int(chatgpt))
-                server = launch.call_args_list[0].kwargs["env"]
+                self.assertEqual(launch.call_count, 3 + int(chatgpt))
+                server = launch.call_args_list[2].kwargs["env"]
                 self.assertNotIn("CONTROL_PLANE_API_KEY", server)
                 self.assertEqual(server["MCP_LOCAL_TOKEN"], CHATGPT if chatgpt else "")
                 self.assertEqual(server["HERMES_MCP_TOKEN"], hermes)
                 if chatgpt:
-                    tunnel = launch.call_args_list[1].kwargs["env"]
+                    tunnel = launch.call_args_list[3].kwargs["env"]
                     self.assertNotIn("HERMES_MCP_TOKEN", tunnel)
                     self.assertEqual(tunnel["MCP_EXTRA_HEADERS"], "X-Research-Token: " + CHATGPT)

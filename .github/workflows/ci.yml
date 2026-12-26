@@ -61,8 +61,6 @@ jobs:
           bash -n apply-update.sh
           docker compose -f compose.yaml config --quiet
           docker compose -f unraid/compose.yaml config --quiet
-          if [[ -f compose.single.yaml ]]; then
-            services=$(docker compose -f compose.yaml -f compose.single.yaml config --services)
-            echo "Single-container services: $services"
-            test "$services" = research
-          fi
+          services=$(docker compose -f compose.yaml --profile '*' config --services)
+          echo "MCP services: $services"
+          test "$services" = research

@@ -56,7 +56,7 @@ def docker_resources(cache=Path('/docker-stats/snapshot.json'), labels=Path('/gp
         if not 0 <= age < 30 or not isinstance(rows, list):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
-        raise RuntimeError('Docker metrics missing or stale. Check the docker-stats service.') from None
+        raise RuntimeError('Docker metrics missing or stale. Check the docker-stats collector logs.') from None
 
     by_id = {row['id']: row for row in rows}
     for row in rows:
@@ -419,7 +419,7 @@ def get_simulation_status(job_id: str) -> dict:
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_service_logs(component: str = 'mcp', lines: int = 100,
                      max_bytes: int = 65536) -> dict:
-    """Read recent MCP, tunnel or supervisor logs. Bounded and read-only."""
+    """Read mcp, tunnel, supervisor or embedded gpu-labels and docker-stats logs. Bounded and read-only."""
     return read_service_logs(component, lines, max_bytes)
 
 

@@ -1,60 +1,8 @@
 name: yumas-llm-plugin-mcp
 
 services:
-  docker-stats:
-    build:
-      context: .
-      target: docker-stats
-    network_mode: none
-    read_only: true
-    restart: unless-stopped
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 32
-    mem_limit: 128m
-    volumes:
-      - type: bind
-        source: /var/run/docker.sock
-        target: /var/run/docker.sock
-        read_only: true
-        bind:
-          create_host_path: false
-      - docker-stats:/docker-stats
-
-  gpu-labels:
-    build:
-      context: .
-      target: gpu-labels
-    user: "65532:65532"
-    pid: host
-    cgroup: host
-    read_only: true
-    network_mode: none
-    restart: unless-stopped
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 32
-    mem_limit: 128m
-    environment:
-      NVIDIA_DRIVER_CAPABILITIES: utility
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 2
-              capabilities: [gpu]
-    volumes:
-      - gpu-labels:/gpu-labels
-      - type: bind
-        source: /etc/passwd
-        target: /host-passwd
-        read_only: true
-        bind:
-          create_host_path: false
-
   research:
-    depends_on: [gpu-labels, docker-stats]
+    cgroup: host
     image: yumas-llm-plugin-mcp:latest
     container_name: yumas-llm-plugin-mcp
     build:
@@ -68,8 +16,24 @@ services:
       - "127.0.0.1:18765:18765"
     volumes:
       - ./workspace:/workspace
-      - gpu-labels:/gpu-labels:ro
-      - docker-stats:/docker-stats:ro
+      - type: bind
+        source: /var/run/docker.sock
+        target: /opt/docker-private/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc
+        target: /opt/gpu-private/proc
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/passwd
+        target: /opt/gpu-private/passwd
+        read_only: true
+        bind:
+          create_host_path: false
       - ./state:/state
       - service-logs:/var/log/research
     environment:
@@ -87,6 +51,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=1g,mode=1777
+      - /gpu-labels:uid=65532,gid=65532,mode=0755,size=1m,nosuid,nodev,noexec
+      - /docker-stats:mode=0755,size=8m,nosuid,nodev,noexec
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL, CHOWN]
     security_opt: [no-new-privileges:true]
@@ -109,15 +75,3 @@ services:
 
 volumes:
   service-logs:
-  docker-stats:
-    driver: local
-    driver_opts:
-      type: tmpfs
-      device: tmpfs
-      o: "mode=0755,size=8m,nosuid,nodev,noexec"
-  gpu-labels:
-    driver: local
-    driver_opts:
-      type: tmpfs
-      device: tmpfs
-      o: "uid=65532,gid=65532,mode=0755,size=1m,nosuid,nodev,noexec"

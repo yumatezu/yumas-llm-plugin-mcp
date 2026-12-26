@@ -16,7 +16,7 @@ class LabelTests(unittest.TestCase):
 
     def test_live_pid(self):
         pid = os.getpid()
-        publish(f'GPU-a, {pid}\n', self.cache)
+        publish(f'GPU-a, {pid}\n', self.cache, proc=Path('/proc'))
         result = format_processes(f'GPU-a, {pid}, 1590 MiB\nGPU-b, {pid}, 9436 MiB\n', self.cache)
         self.assertIn(Path('/proc/self/comm').read_text().strip(), result)
         self.assertEqual(result.count('[Not Found]'), 1)

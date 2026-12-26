@@ -12,7 +12,8 @@ CACHE = Path('/gpu-labels/names.json')
 INVALID = re.compile(r'[^A-Za-z0-9_.+ :()-]')
 
 
-PASSWD = Path('/host-passwd')
+PASSWD = Path('/opt/gpu-private/passwd')
+PROC = Path('/opt/gpu-private/proc')
 USER = re.compile(r'[A-Za-z_][A-Za-z0-9_.-]{0,63}\$?')
 MODULE = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', re.ASCII)
 SCRIPT = re.compile(r'[\w./][\w./ +()-]*\.(?:py|pyw|pyz|sh|js|mjs|R|jl)')
@@ -129,7 +130,7 @@ def read_task(directory, users):
         os.close(fd)
 
 
-def collect(rows, proc=Path('/proc'), passwd=PASSWD):
+def collect(rows, proc=PROC, passwd=PASSWD):
     users = accounts(passwd)
     names = {}
     for row in csv.reader(rows.splitlines(), skipinitialspace=True):
@@ -146,8 +147,8 @@ def collect(rows, proc=Path('/proc'), passwd=PASSWD):
     return names
 
 
-def publish(rows, cache=CACHE):
-    names = collect(rows)
+def publish(rows, cache=CACHE, proc=PROC):
+    names = collect(rows, proc)
     tmp = cache.with_suffix('.tmp')
     tmp.write_text(json.dumps([time.time(), names]))
     tmp.replace(cache)
@@ -191,7 +192,10 @@ def format_processes(rows, cache=CACHE):
 if __name__ == '__main__':
     os.umask(0o022)
     while True:
-        publish(subprocess.check_output(
-            ['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,used_gpu_memory', '--format=csv,noheader,nounits'],
-            timeout=10, text=True))
+        try:
+            publish(subprocess.check_output(
+                ['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,used_gpu_memory', '--format=csv,noheader,nounits'],
+                timeout=10, text=True))
+        except (OSError, subprocess.SubprocessError):
+            print('GPU snapshot unavailable. Retrying.', flush=True)
         time.sleep(2)

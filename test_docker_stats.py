@@ -54,7 +54,7 @@ class DockerTests(unittest.TestCase):
             sock.makefile.side_effect = [
                 response([dict(Id=CID, State='running', Names=['/runner'])]), response(STATS)]
             ds.publish(cache)
-            sock.connect.assert_called_with('/var/run/docker.sock')
+            sock.connect.assert_called_with('/opt/docker-private/docker.sock')
             requests = [call.args[0].decode().splitlines()[0] for call in sock.sendall.call_args_list]
             self.assertEqual(requests, ['GET /containers/json?all=0 HTTP/1.1',
                                         'GET /containers/'+CID+'/stats?stream=false HTTP/1.1'])

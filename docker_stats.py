@@ -7,7 +7,7 @@ import re
 import socket
 import time
 
-SOCKET = '/var/run/docker.sock'
+SOCKET = '/opt/docker-private/docker.sock'
 CACHE = Path('/docker-stats/snapshot.json')
 
 

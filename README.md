@@ -11,6 +11,11 @@ only for the same trusted operator. Keep port 18765 bound to loopback.
 
 ## Installation
 
+The MCP server runs in one container, `yumas-llm-plugin-mcp`. It requires
+rootful Linux Docker with a local Docker socket. Reserve UID and GID 65532
+for GPU monitoring. Review [host access and migration](SINGLE-CONTAINER.md)
+before upgrading from a deployment with separate collectors.
+
 Clone this repository and enter the checkout. Verify Docker Compose and
 `docker run --rm --gpus all ubuntu:22.04 nvidia-smi`. The default deployment
 requests two NVIDIA GPUs. Docker access grants extensive host privileges.
@@ -84,7 +89,7 @@ If already on the new code, stop the previous stack using
 
 ## Runtime and trust model
 
-The container includes scientific Python, PyTorch 2.6.0 and torchvision 0.21.0 cu124, Ultralytics, OpenCV, ONNX Runtime GPU, Transformers, Accelerate, PyULog, PyArrow, openpyxl, scikit-learn and mlflow-skinny. This compatibility baseline targets driver 550.127.05; the image is not yet tested. Use trusted models and inputs only. The combined container has outbound networking for the tunnel; Python jobs also have network access. Do not execute untrusted scripts or expose the plugin to other users. GPU selection is advisory and does not enforce exclusive GPU allocation. CPU-only jobs hide CUDA devices from cooperative libraries, not hostile code. Jobs run one at a time by default, configurable with MAX_JOBS, default 6-hour maximum, and survive chat disconnects but not container restarts; logs and metadata survive restarts. Use dedicated storage quotas if available. The MCP server and jobs share a container and UID; arbitrary Python can access its mounted workspace, job state and local token, so this is for a single trusted operator, not a multi-tenant sandbox. Do not mount host home, SSH keys, Docker socket or Codex credentials. The root supervisor launches MCP and the tunnel under distinct non-root UIDs, with separate environments; the control-plane key is not passed to MCP or jobs. This is weaker than separate containers: the network and resources are shared, and the tunnel's local admin listener may be reachable by jobs. Docker exec defaults to root; use the research UID/GID for routine shells. Docker administrators can access all secrets. The tunnel's upstream token is not an end-user authorization system: restrict the ChatGPT plugin/tunnel to your own account and do not share it. Verify that unauthenticated local requests return 401 before allowing execution. No full Docker or GPU test has been performed on your host.
+The container includes scientific Python, PyTorch 2.6.0 and torchvision 0.21.0 cu124, Ultralytics, OpenCV, ONNX Runtime GPU, Transformers, Accelerate, PyULog, PyArrow, openpyxl, scikit-learn and mlflow-skinny. This compatibility baseline targets driver 550.127.05; the image is not yet tested. Use trusted models and inputs only. The combined container has outbound networking for the tunnel; Python jobs also have network access. Do not execute untrusted scripts or expose the plugin to other users. GPU selection is advisory and does not enforce exclusive GPU allocation. CPU-only jobs hide CUDA devices from cooperative libraries, not hostile code. Jobs run one at a time by default, configurable with MAX_JOBS, default 6-hour maximum, and survive chat disconnects but not container restarts; logs and metadata survive restarts. Use dedicated storage quotas if available. The MCP server and jobs share a container and UID; arbitrary Python can access its mounted workspace, job state and local token, so this is for a single trusted operator, not a multi-tenant sandbox. Do not mount host home, SSH keys or Codex credentials. Keep the Docker socket under the root-only directory. The root supervisor launches MCP and the tunnel under distinct non-root UIDs, with separate environments; the control-plane key is not passed to MCP or jobs. This is weaker than separate containers: the network and resources are shared, and the tunnel's local admin listener may be reachable by jobs. Docker exec defaults to root; use the research UID/GID for routine shells. Docker administrators can access all secrets. The tunnel's upstream token is not an end-user authorization system: restrict the ChatGPT plugin/tunnel to your own account and do not share it. Verify that unauthenticated local requests return 401 before allowing execution. No full Docker or GPU test has been performed on your host.
 
 Codex delegation is deliberately not enabled in this baseline; use your existing host CLI manually or create a separate authenticated agent worker, rather than exposing its credentials to arbitrary Python jobs.
 
@@ -96,7 +101,7 @@ After pulling the upgrade, build with docker compose up -d --build. Refresh MCP 
 
 ## Reviewed remote update requests
 
-The MCP request_update(commit_sha) tool records an exact SHA in state/update-request.json and pauses new managed submissions. get_update_status and cancel_update_request are available. The request is untrusted, including when generated by a research script. It does not grant host access. Review the proposed GitHub commit independently before approval. From the host checkout, run bash apply-update.sh FULL_REVIEWED_SHA. The script verifies the SHA matches origin/main, rejects non-fast-forward updates and tracked local modifications, builds the research service and both monitoring helpers and updates the stack. No Docker socket, host keys or privileged host command execution is exposed to MCP. Do not run this script in a container, and do not set up an unattended watcher that trusts arbitrary request files. A request alone does not deploy anything. Initial upgrade requires manual git pull --ff-only and docker compose up -d --build. If a build fails the previous running container normally remains; the checkout may already have advanced. No automated rollback or unattended upgrade is implemented. After a successful deployment verify logs, plugin connectivity and tool discovery.
+The MCP request_update(commit_sha) tool records an exact SHA in state/update-request.json and pauses new managed submissions. get_update_status and cancel_update_request are available. The request is untrusted, including when generated by a research script. It does not grant host access. Review the proposed GitHub commit independently before approval. From the host checkout, run bash apply-update.sh FULL_REVIEWED_SHA. The script verifies the SHA matches origin/main, rejects non-fast-forward updates and tracked local modifications, builds the research image and updates the service. Do not run this script in a container, and do not set up an unattended watcher that trusts arbitrary request files. A request alone does not deploy anything. Initial upgrade requires manual git pull --ff-only and docker compose up -d --build. If a build fails the previous running container normally remains; the checkout may already have advanced. No automated rollback or unattended upgrade is implemented. After a successful deployment verify logs, plugin connectivity and tool discovery.
 
 ## Python simulation cases
 
@@ -136,7 +141,7 @@ Run `python test_simulations.py` from a checkout with MCP dependencies installed
 recent service logs without access to the Docker socket or host filesystem.
 Select `mcp` for HTTP request start/end IDs, response status and duration,
 MCP errors and job lifecycle messages; `tunnel` for tunnel connection output;
-or `supervisor` for startup, process exit and shutdown messages.
+`supervisor` for lifecycle messages, or `docker-stats` and `gpu-labels` for collector diagnostics.
 The tool reads at most 256 KiB and returns at most 1,000 lines, including
 recent rotated logs. `available` distinguishes missing files from empty output.
 Reads during rotation are best effort. It does not read arbitrary log paths.
@@ -145,7 +150,7 @@ The container supervisor mirrors sanitized child stdout/stderr to Docker's
 normal logs and a dedicated named volume, `service-logs`. The volume is
 root-owned, accessible to the configured research group, and persists across
 container replacement. Each component retains an active 1 MiB log and two
-rotations (roughly 9 MiB total). The configured MCP tokens, tunnel API key, and
+rotations (roughly 15 MiB total). The configured MCP tokens, tunnel API key, and
 tunnel ID (including common JSON/URL representations) are redacted before
 writing. Oversized source lines are omitted. Do not include other sensitive
 data in application logs; redaction is not a general-purpose secret detector.
@@ -226,13 +231,11 @@ time. OpenFOAM and acoustic solvers are not included yet.
 
 ## GPU process names
 
-Run `docker compose up -d --build` to build all three services. Only the
-`gpu-labels` helper shares the host PID and cgroup namespaces. It runs as UID 65532,
-with no Linux capabilities, network, MCP credentials or workspace mount.
-It samples NVIDIA compute PIDs every two seconds. Only the helper mounts
-the host /etc/passwd read-only for local username lookup. It reads comm,
-status, cgroup and a bounded cmdline prefix for GPU tasks. Only selected fields go
-into a tmpfs mounted read-only by research. The original four CSV columns
+The supervisor runs the GPU sampler as UID 65532. It reads the host procfs
+and passwd mounts through a restricted directory, samples NVIDIA compute PIDs
+every two seconds and publishes selected fields to a private tmpfs. The
+container uses its own PID namespace and the host cgroup namespace.
+The original four CSV columns
 are followed by these fields.
 
 | Field | Meaning |
@@ -243,7 +246,7 @@ are followed by these fields.
 
 An account can belong to a container or shared service. It does not prove
 who submitted a job. Directory service accounts may have only a UID.
-Recreate the helper after replacing the host passwd file to refresh its bind.
+Recreate research after replacing the host passwd file to refresh its bind.
 Arguments after the launch target, environment variables and inline Python
 source are omitted. Script paths can reveal project names. Treat all labels
 as untrusted. Relative paths are not resolved. Wrappers, modified process
@@ -251,8 +254,8 @@ titles, notebooks, worker processes and restricted procfs may leave fields
 blank or identify a launcher. Names may briefly lag after PID reuse.
 
 The MCP tool queries live VRAM and PID data separately. If names stay
-unavailable after eight seconds, check `docker compose logs --tail=30 gpu-labels`
-and `docker compose exec gpu-labels cat /gpu-labels/names.json`. Host procfs
+unavailable after eight seconds, check `docker compose logs --tail=30 research`
+and `docker compose exec research cat /gpu-labels/names.json`. Host procfs
 restrictions can hide other users' names. The tool still returns memory and
 PIDs when the snapshot is missing or expired.
 
@@ -290,14 +293,12 @@ Unmatched or inaccessible processes may make totals incomplete. Null means unkno
 Host processes such as a native Ollama installation remain in get_gpu_processes().
 Container names and image references are untrusted metadata.
 
-The network-isolated docker-stats helper issues fixed GET requests to list running
-containers and read their stats. It publishes an atomic snapshot to a dedicated
-tmpfs volume, then waits five seconds. MCP and jobs mount only the snapshot volume
-read-only for this feature. They receive no Docker socket, API proxy, environment,
-command line, labels, logs or filesystem contents from the collector. Treat the
-collector itself as host-privileged. A read-only socket bind still allows Docker
-API writes. Review its code before deploying and never mount the socket in research.
+The Docker sampler runs as root under the supervisor. It uses fixed GET
+requests and publishes an atomic snapshot every five seconds plus sampling
+time. The research user can read the snapshot. The root-only socket directory
+limits access. Even a read-only socket bind allows Docker API writes, so
+treat root access inside this container as host-privileged.
 
 A per-container error can occur when a container exits mid-sample. Snapshots
 older than 30 seconds are rejected. GPU data expires after eight seconds.
-For troubleshooting, run `docker compose logs --tail=30 docker-stats gpu-labels`.
+For troubleshooting, run `docker compose logs --tail=30 research`.

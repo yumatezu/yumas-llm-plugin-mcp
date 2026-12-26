@@ -40,13 +40,16 @@ def main(logs):
         raise RuntimeError("Set HERMES_MCP_TOKEN when ChatGPT is disabled")
     if token == hermes:
         raise RuntimeError("Use separate tokens for ChatGPT and Hermes")
-    for value in (token, hermes):
+    pull = os.getenv("UNRAID_PULL_TOKEN", "")
+    if pull and pull in (token, hermes):
+        raise RuntimeError("Use a distinct Unraid pull token")
+    for value in (token, hermes, pull):
         if value and (len(value) < 32 or not value.isascii()
                       or not value.isprintable() or " " in value):
             raise RuntimeError("Use at least 32 visible ASCII characters per MCP token")
 
     research_env = dict(base, HOME=research_home, PYTHONUNBUFFERED="1",
-                        MCP_LOCAL_TOKEN=token, HERMES_MCP_TOKEN=hermes,
+                        UNRAID_PULL_TOKEN=pull, MCP_LOCAL_TOKEN=token, HERMES_MCP_TOKEN=hermes,
                         MAX_JOB_SECONDS=os.getenv("MAX_JOB_SECONDS", "21600"),
                         MAX_JOBS=os.getenv("MAX_JOBS", "1"))
     if token:
@@ -141,6 +144,7 @@ if __name__ == "__main__":
     os.chown(LOG_DIR, 0, log_gid)
     os.chmod(LOG_DIR, 0o750)
     logs = ServiceLogs(LOG_DIR, secrets=(
+        os.environ.get("UNRAID_PULL_TOKEN"),
         os.environ.get("HERMES_MCP_TOKEN"), os.environ.get("MCP_LOCAL_TOKEN"), os.environ.get("CONTROL_PLANE_API_KEY"),
         os.environ.get("CONTROL_PLANE_TUNNEL_ID"),
     ))

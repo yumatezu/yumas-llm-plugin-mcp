@@ -1,0 +1,104 @@
+# Archive research results on Unraid
+
+ChatGPT or Hermes calls `archive_to_unraid(filename="results/run.csv")`.
+The tool takes a snapshot of a completed regular file relative to the workspace.
+The Unraid receiver polls every 30 seconds, downloads it, verifies the saved
+bytes against the snapshot SHA-256 and publishes `<id>/run.csv` before sending
+an acknowledgement. Poll `get_archive_status(archive_id="<id>")` from either
+client. Wait for `archived` and verify on the NAS before removing originals.
+Only the staging copy on the research host is removed on acknowledgement.
+
+## Research host (172.22.34.113)
+
+Use the feature/chatgpt-hermes branch. Keep the existing port binding reachable
+from Unraid. The repository defaults to loopback, so retain your local
+`172.22.34.113:18765:18765` mapping for direct LAN access. Check `git diff`
+before updating and preserve local changes. Generate a separate random token
+with `openssl rand -hex 32`. Add `UNRAID_PULL_TOKEN=<generated value>` to the
+existing private .env on the research host. Keep the ChatGPT and Hermes tokens
+unchanged. An empty pull token disables transfers.
+
+After active jobs finish, run from the checkout.
+
+```sh
+git pull --ff-only --autostash origin feature/chatgpt-hermes
+git diff --check && docker compose config --quiet
+docker compose build research && docker compose up -d --no-build research
+docker compose ps
+```
+
+Refresh the tool list in both clients. The worker API uses the existing
+port, with a distinct bearer token restricted to pending transfers, downloads
+and acknowledgements. No NAS password or NAS mount belongs on this host.
+
+## Unraid (172.22.34.120)
+
+Use a private, dedicated share on persistent storage with appropriate array or
+pool settings. Create the example Research share in Unraid first or substitute
+an existing share. Use a single receiver per directory. Download only
+`pull.py` and `compose.yaml` from this directory on GitHub into
+`/mnt/user/appdata/yumas-archive`. Use trusted copies from GitHub, not files
+served by the research machine. The example assumes Docker Compose on Unraid.
+
+```sh
+cd /mnt/user/appdata/yumas-archive
+test -d /mnt/user/Research && mkdir -m 700 /mnt/user/Research/mcp-archive && chown 99:100 /mnt/user/Research/mcp-archive
+umask 077
+nano .env
+```
+
+Put the following in that separate .env. Set PUID and PGID to the directory
+owner and group if they differ from the example.
+
+```dotenv
+ARCHIVE_DIR=/mnt/user/Research/mcp-archive
+RESEARCH_URL=http://172.22.34.113:18765
+UNRAID_PULL_TOKEN=replace_with_the_same_dedicated_value
+PUID=99
+PGID=100
+MAX_TOTAL_GIB=100
+MIN_FREE_GIB=10
+```
+
+```sh
+chmod 600 .env
+docker compose up -d
+docker compose logs --tail=30 receiver
+```
+
+The receiver exposes no ports. Verify its logs and a small test transfer.
+If the host has no Compose plugin, run this from the same directory instead.
+
+```sh
+docker run -d --name yumas-archive --restart unless-stopped \
+  --user 99:100 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 256m --env-file .env \
+  --mount type=bind,src="$PWD/pull.py",dst=/pull.py,readonly \
+  --mount type=bind,src=/mnt/user/Research/mcp-archive,dst=/archive \
+  python:3.12-slim python -I -B /pull.py
+docker logs --tail 30 yumas-archive
+```
+
+For docker run, adjust the literal mount and user flags to match your settings.
+When updating the script, recreate the receiver to refresh its file mount.
+
+## Operational limits and trust
+
+- The queue is under state/outbox. It allows 10 GiB per file and 20 GiB of
+  pending payloads. Keep sufficient free space for the snapshot. The MCP call
+  waits for the local copy. A new submission gets a new ID even for the same
+  file. Check pending transfers before resubmitting a timed-out request.
+- The worker retries the first 16 pending entries each poll. A failed download
+  starts over. An existing matching copy is acknowledged again without
+  overwriting it. Check receiver logs if a transfer stays queued. Inspect
+  .interrupted-* folders after abrupt shutdowns. The directory reserves
+  .mcp-incoming for staging. Keep it free of unrelated files.
+- The receiver stops accepting new files at 10,000 entries, its configured
+  byte budget or the free-space reserve. These are application checks, not
+  filesystem quotas. No retention policy deletes archived results.
+- Direct HTTP exposes the token and file contents to network observers.
+  Use a trusted, restricted network or set RESEARCH_URL to a verified HTTPS
+  proxy origin. Never reuse a NAS credential. A shared-host administrator
+  can change the queue, hashes or acknowledgements. A checksum detects
+  accidental corruption only. Treat every received file as untrusted data.
+  Do not automatically execute or extract it. Keep independent backups.

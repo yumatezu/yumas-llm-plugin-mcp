@@ -1,0 +1,23 @@
+name: yumas-unraid-archive
+services:
+  receiver:
+    image: python:3.12-slim
+    command: ["python", "-I", "-B", "/pull.py"]
+    user: "${PUID:-99}:${PGID:-100}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    environment:
+      RESEARCH_URL: "${RESEARCH_URL:-http://172.22.34.113:18765}"
+      UNRAID_PULL_TOKEN: "${UNRAID_PULL_TOKEN:?Set a dedicated pull token}"
+      MAX_TOTAL_GIB: "${MAX_TOTAL_GIB:-100}"
+      MIN_FREE_GIB: "${MIN_FREE_GIB:-10}"
+    volumes:
+      - ./pull.py:/pull.py:ro
+      - type: bind
+        source: "${ARCHIVE_DIR:?Set ARCHIVE_DIR}"
+        target: /archive
+        bind:
+          create_host_path: false

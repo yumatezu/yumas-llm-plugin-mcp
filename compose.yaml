@@ -27,6 +27,7 @@ services:
       CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:-}"
       MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
       MAX_JOB_SECONDS: "${MAX_JOB_SECONDS:-21600}"
+      UNRAID_PULL_TOKEN: "${UNRAID_PULL_TOKEN:-}"
       MAX_JOBS: "${MAX_JOBS:-1}"
     read_only: true
     tmpfs:

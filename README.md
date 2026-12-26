@@ -5,6 +5,10 @@ Both clients share one Streamable HTTP server, workspace, job queue and tool set
 Each credential grants full access, including Python execution. Use both clients
 only for the same trusted operator. Keep port 18765 bound to loopback.
 
+## Permanent storage
+
+[Set up the Unraid archive receiver](unraid/README.md) to save completed workspace files from ChatGPT or Hermes. Transfers are disabled until configured.
+
 ## Installation
 
 Clone this repository and enter the checkout. Verify Docker Compose and

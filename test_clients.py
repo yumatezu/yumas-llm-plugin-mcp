@@ -22,6 +22,7 @@ class ClientTests(unittest.TestCase):
             source = source.replace(f"Path('/{directory}')", f"Path({tmp.name!r})")
         namespace = {"__name__": "isolated_server"}
         exec(compile(source, "server.py", "exec"), namespace)
+        self.namespace = namespace
         self.app = namespace["authenticated_app"]
 
     def client(self, local="", hermes=""):
@@ -46,6 +47,25 @@ class ClientTests(unittest.TestCase):
                             {"X-Research-Token": HERMES}, {"Authorization": "Basic " + HERMES},
                             list(LOCAL.items()) * 2):
                 self.assertEqual(client.post("/mcp", headers=headers).status_code, 401)
+
+    def test_archive_mcp_boundary(self):
+        ns = self.namespace
+        ns["archives"] = ns["ArchiveQueue"](ns["ROOT"], ns["STATE"], "c"*64)
+        (ns["ROOT"] / "example.txt").write_text("test")
+        pull = {"Authorization": "Bearer " + "c"*64}
+        with self.client(CHATGPT, HERMES) as client:
+            self.assertEqual(client.get("/archive/pending", headers=BEARER).status_code, 401)
+            self.assertEqual(client.post("/mcp", headers=pull).status_code, 401)
+            def call(name, args, headers):
+                response = client.post("/mcp", headers=headers, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}})
+                result = response.json()["result"]
+                self.assertFalse(result["isError"], result)
+                return result["content"][0]["text"]
+            self.assertIn("queued", call("archive_to_unraid", {"filename":"example.txt"}, LOCAL))
+            item, = client.get("/archive/pending", headers=pull).json()
+            self.assertIn("queued", call("get_archive_status", {"archive_id":item["id"]}, BEARER))
 
     def test_chatgpt_only(self):
         with self.client(local=CHATGPT) as client:

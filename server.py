@@ -1,4 +1,5 @@
 import hmac
+from archive_queue import ArchiveQueue
 import logging
 from service_logs import read_service_logs
 import base64, hashlib, re, json
@@ -367,6 +368,21 @@ def get_service_logs(component: str = 'mcp', lines: int = 100,
     return read_service_logs(component, lines, max_bytes)
 
 
+archives = ArchiveQueue(ROOT, STATE, os.getenv("UNRAID_PULL_TOKEN", ""))
+
+
+@mcp.tool()
+def archive_to_unraid(filename: str) -> dict:
+    """Queue a completed workspace file for Unraid. Keep the original. Returns an ID for polling."""
+    return archives.enqueue(filename)
+
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_archive_status(archive_id: str) -> dict:
+    """Return queued or archived (receiver acknowledged) and the snapshot SHA-256."""
+    return archives.status(archive_id)
+
+
 def authenticated_app():
     local = os.getenv('MCP_LOCAL_TOKEN', '').encode()
     hermes = os.getenv('HERMES_MCP_TOKEN', '').encode()
@@ -375,6 +391,8 @@ def authenticated_app():
     app = mcp.streamable_http_app()
     async def authenticated(scope, receive, send):
         if scope['type'] == 'http':
+            if scope["path"].startswith("/archive/"):
+                return await archives(scope, receive, send)
             headers = [(k.lower(), v) for k, v in scope.get('headers', [])
                        if k.lower() in (b'x-research-token', b'authorization')]
             valid = False

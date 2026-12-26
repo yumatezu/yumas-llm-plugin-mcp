@@ -38,7 +38,7 @@ and acknowledgements. No NAS password or NAS mount belongs on this host.
 Use one installation method per destination. If you already run the receiver,
 edit its existing template instead of creating a duplicate.
 
-1. Create a dedicated writable archive directory owned by 99:100, or adjust
+1. Create a dedicated writable archive directory owned by 1000:100, or adjust
    the user in Extra Parameters. Place [pull.py](pull.py) in
    `/mnt/user/appdata/yumas-archive/` and make it readable by the container.
 2. Copy [my-yumas-archive.xml](my-yumas-archive.xml) to
@@ -48,6 +48,24 @@ edit its existing template instead of creating a duplicate.
    Autostart in the Docker tab. Keep the template and flash backups private.
 4. Check `docker logs --tail 30 yumas-archive` and archive a small test file.
    Successful transfers log the archive ID. An idle receiver can be silent.
+
+### Existing Docker tab installation
+
+Keep the existing container name, mounts and token. For a receiver named
+`yumas-llm-archive`, inspect the actual archive mount before changing ownership.
+
+```sh
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/archive"}}{{.Source}}{{end}}{{end}}' yumas-llm-archive
+```
+
+Stop the receiver between transfers. Ensure UID 1000 can read the mounted
+Python script and write to the dedicated archive directory. Earlier versions
+created private folders and files as UID 99. On a dedicated archive only,
+migrate those entries to 1000:100 to allow retries and size accounting.
+In Advanced View replace the old user flag in Extra Parameters with
+`--user=1000:100`. Apply the change and verify with
+`docker exec yumas-llm-archive id`. For Compose installations, update any
+existing PUID and PGID overrides and recreate the receiver.
 
 ### Compose or docker run
 
@@ -60,7 +78,7 @@ served by the research machine. The example assumes Docker Compose on Unraid.
 
 ```sh
 cd /mnt/user/appdata/yumas-archive
-test -d /mnt/user/Research && mkdir -m 700 /mnt/user/Research/mcp-archive && chown 99:100 /mnt/user/Research/mcp-archive
+test -d /mnt/user/Research && mkdir -m 700 /mnt/user/Research/mcp-archive && chown 1000:100 /mnt/user/Research/mcp-archive
 umask 077
 nano .env
 ```
@@ -72,7 +90,7 @@ owner and group if they differ from the example.
 ARCHIVE_DIR=/mnt/user/Research/mcp-archive
 RESEARCH_URL=http://172.22.34.113:18765
 UNRAID_PULL_TOKEN=replace_with_the_same_dedicated_value
-PUID=99
+PUID=1000
 PGID=100
 MAX_TOTAL_GIB=100
 MIN_FREE_GIB=10
@@ -89,7 +107,7 @@ If the host has no Compose plugin, run this from the same directory instead.
 
 ```sh
 docker run -d --name yumas-archive --restart unless-stopped \
-  --user 99:100 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user 1000:100 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --memory 256m --env-file .env \
   --mount type=bind,src="$PWD/pull.py",dst=/pull.py,readonly \
   --mount type=bind,src=/mnt/user/Research/mcp-archive,dst=/archive \

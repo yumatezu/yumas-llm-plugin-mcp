@@ -1,6 +1,9 @@
+name: yumas-llm-plugin-mcp
+
 services:
   research:
-    container_name: yuma-research-mcp
+    image: yumas-llm-plugin-mcp:latest
+    container_name: yumas-llm-plugin-mcp
     build:
       context: .
       args:
@@ -18,9 +21,11 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       RESEARCH_UID: "${RESEARCH_UID:?Set research UID}"
       RESEARCH_GID: "${RESEARCH_GID:?Set research GID}"
-      CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:?Set runtime key}"
-      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:?Set tunnel ID}"
-      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:?Set MCP_LOCAL_TOKEN}"
+      CHATGPT_ENABLED: "${CHATGPT_ENABLED:-true}"
+      HERMES_MCP_TOKEN: "${HERMES_MCP_TOKEN:-}"
+      CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:-}"
+      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:-}"
+      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
       MAX_JOB_SECONDS: "${MAX_JOB_SECONDS:-21600}"
       MAX_JOBS: "${MAX_JOBS:-1}"
     read_only: true

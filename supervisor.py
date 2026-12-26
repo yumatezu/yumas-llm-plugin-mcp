@@ -28,22 +28,36 @@ def main(logs):
         "PATH", "LANG", "LD_LIBRARY_PATH", "NVIDIA_VISIBLE_DEVICES",
         "NVIDIA_DRIVER_CAPABILITIES", "SSL_CERT_FILE", "SSL_CERT_DIR"
     )}
-    token = os.environ["MCP_LOCAL_TOKEN"]
-    if len(token) < 32:
-        raise RuntimeError("MCP token must be at least 32 bytes")
+    enabled = os.getenv("CHATGPT_ENABLED", "true").strip().lower()
+    if enabled not in ("true", "false"):
+        raise RuntimeError("CHATGPT_ENABLED must be true or false")
+    token = os.getenv("MCP_LOCAL_TOKEN", "") if enabled == "true" else ""
+    hermes = os.getenv("HERMES_MCP_TOKEN", "")
+    if enabled == "true" and not all((token, os.getenv("CONTROL_PLANE_API_KEY"),
+                                      os.getenv("CONTROL_PLANE_TUNNEL_ID"))):
+        raise RuntimeError("ChatGPT requires MCP_LOCAL_TOKEN and both control plane settings")
+    if not (token or hermes):
+        raise RuntimeError("Set HERMES_MCP_TOKEN when ChatGPT is disabled")
+    if token == hermes:
+        raise RuntimeError("Use separate tokens for ChatGPT and Hermes")
+    for value in (token, hermes):
+        if value and (len(value) < 32 or not value.isascii()
+                      or not value.isprintable() or " " in value):
+            raise RuntimeError("Use at least 32 visible ASCII characters per MCP token")
 
     research_env = dict(base, HOME=research_home, PYTHONUNBUFFERED="1",
-                        MCP_LOCAL_TOKEN=token,
+                        MCP_LOCAL_TOKEN=token, HERMES_MCP_TOKEN=hermes,
                         MAX_JOB_SECONDS=os.getenv("MAX_JOB_SECONDS", "21600"),
                         MAX_JOBS=os.getenv("MAX_JOBS", "1"))
-    tunnel_env = dict(base, HOME=tunnel_home,
-                      CONTROL_PLANE_API_KEY=os.environ["CONTROL_PLANE_API_KEY"],
-                      CONTROL_PLANE_TUNNEL_ID=os.environ["CONTROL_PLANE_TUNNEL_ID"],
-                      MCP_SERVER_URL="http://127.0.0.1:18765/mcp",
-                      MCP_EXTRA_HEADERS="X-Research-Token: " + token,
-                      MCP_OAUTH_DISCOVERY="disabled",
-                      MCP_STARTUP_WAIT_TIMEOUT="60s",
-                      LOG_LEVEL="info", LOG_FORMAT="json")
+    if token:
+        tunnel_env = dict(base, HOME=tunnel_home,
+                          CONTROL_PLANE_API_KEY=os.environ["CONTROL_PLANE_API_KEY"],
+                          CONTROL_PLANE_TUNNEL_ID=os.environ["CONTROL_PLANE_TUNNEL_ID"],
+                          MCP_SERVER_URL="http://127.0.0.1:18765/mcp",
+                          MCP_EXTRA_HEADERS="X-Research-Token: " + token,
+                          MCP_OAUTH_DISCOVERY="disabled",
+                          MCP_STARTUP_WAIT_TIMEOUT="60s",
+                          LOG_LEVEL="info", LOG_FORMAT="json")
 
     children = []
     readers = []
@@ -81,8 +95,9 @@ def main(logs):
     exit_code = 0
     try:
         launch("mcp", [sys.executable, "/opt/research/server.py"], research_env, uid, gid, "/workspace")
-        launch("tunnel", ["/usr/local/bin/tunnel-client", "run"], tunnel_env,
-               tunnel_uid, tunnel_uid, tunnel_home)
+        if token:
+            launch("tunnel", ["/usr/local/bin/tunnel-client", "run"], tunnel_env,
+                   tunnel_uid, tunnel_uid, tunnel_home)
         while not stopping:
             exited = [(name, p.poll()) for name, p in children if p.poll() is not None]
             if exited:
@@ -126,10 +141,10 @@ if __name__ == "__main__":
     os.chown(LOG_DIR, 0, log_gid)
     os.chmod(LOG_DIR, 0o750)
     logs = ServiceLogs(LOG_DIR, secrets=(
-        os.environ.get("MCP_LOCAL_TOKEN"), os.environ.get("CONTROL_PLANE_API_KEY"),
+        os.environ.get("HERMES_MCP_TOKEN"), os.environ.get("MCP_LOCAL_TOKEN"), os.environ.get("CONTROL_PLANE_API_KEY"),
         os.environ.get("CONTROL_PLANE_TUNNEL_ID"),
     ))
-    logs.write("supervisor", "Starting research MCP and tunnel services")
+    logs.write("supervisor", "Starting yumas-llm-plugin-mcp")
     try:
         code = main(logs)
     except Exception as exc:

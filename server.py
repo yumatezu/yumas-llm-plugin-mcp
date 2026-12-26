@@ -22,7 +22,7 @@ ACTIVE = {}
 JOB_GPUS = {}
 MAX_JOBS = int(os.getenv('MAX_JOBS', '1'))
 MAX_SECONDS = int(os.getenv('MAX_JOB_SECONDS', '21600'))
-mcp = FastMCP('Yuma Research Server', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
+mcp = FastMCP('yumas-llm-plugin-mcp', host='0.0.0.0', port=18765, stateless_http=True, json_response=True)
 
 def db(sql, args=()):
     with LOCK, sqlite3.connect(DB) as c:
@@ -367,14 +367,25 @@ def get_service_logs(component: str = 'mcp', lines: int = 100,
     return read_service_logs(component, lines, max_bytes)
 
 
-if __name__=='__main__':
-    secret = os.environ['MCP_LOCAL_TOKEN'].encode()
-    if len(secret) < 32: raise RuntimeError('MCP token must be at least 32 bytes')
+def authenticated_app():
+    local = os.getenv('MCP_LOCAL_TOKEN', '').encode()
+    hermes = os.getenv('HERMES_MCP_TOKEN', '').encode()
+    if local == hermes or any(0 < len(key) < 32 for key in (local, hermes)):
+        raise RuntimeError("Configure at least one distinct, strong MCP token")
     app = mcp.streamable_http_app()
     async def authenticated(scope, receive, send):
         if scope['type'] == 'http':
-            header = dict(scope.get('headers', [])).get(b'x-research-token', b'')
-            if not hmac.compare_digest(header, secret):
+            headers = [(k.lower(), v) for k, v in scope.get('headers', [])
+                       if k.lower() in (b'x-research-token', b'authorization')]
+            valid = False
+            if len(headers) == 1:
+                key, value = headers[0]
+                if key == b'x-research-token' and local:
+                    valid = hmac.compare_digest(value, local)
+                elif key == b'authorization' and hermes:
+                    scheme, _, credential = value.partition(b' ')
+                    valid = scheme.lower() == b'bearer' and hmac.compare_digest(credential, hermes)
+            if not valid:
                 await PlainTextResponse('Unauthorized', status_code=401)(scope, receive, send)
                 return
         if scope['type'] != 'http':
@@ -396,4 +407,8 @@ if __name__=='__main__':
         finally:
             LOGGER.info("MCP HTTP %s ended: status=%s duration=%.3fs",
                         request_id, response_code, time.monotonic() - started)
-    uvicorn.run(authenticated, host='0.0.0.0', port=18765)
+    return authenticated
+
+
+if __name__ == '__main__':
+    uvicorn.run(authenticated_app(), host='0.0.0.0', port=18765)

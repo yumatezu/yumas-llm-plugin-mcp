@@ -1,0 +1,91 @@
+"""Exercise both client paths against the actual Streamable HTTP app."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from starlette.testclient import TestClient
+
+CHATGPT = "a" * 64
+HERMES = "b" * 64
+LOCAL = {"X-Research-Token": CHATGPT}
+BEARER = {"Authorization": "Bearer " + HERMES}
+
+
+class ClientTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        source = Path(__file__).with_name("server.py").read_text()
+        for directory in ("workspace", "state"):
+            source = source.replace(f"Path('/{directory}')", f"Path({tmp.name!r})")
+        namespace = {"__name__": "isolated_server"}
+        exec(compile(source, "server.py", "exec"), namespace)
+        self.app = namespace["authenticated_app"]
+
+    def client(self, local="", hermes=""):
+        with patch.dict(os.environ, MCP_LOCAL_TOKEN=local, HERMES_MCP_TOKEN=hermes):
+            return TestClient(self.app(), headers={"Accept": "application/json, text/event-stream"})
+
+    def test_both_clients(self):
+        with self.client(CHATGPT, HERMES) as client:
+            for headers in (LOCAL, BEARER):
+                def rpc(method, params):
+                    response = client.post("/mcp", headers=headers, json={
+                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    return response.json()["result"]
+
+                info = rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                          "clientInfo": {"name": "test", "version": "1"}})
+                self.assertEqual(info["serverInfo"]["name"], "yumas-llm-plugin-mcp")
+                self.assertIn("get_system_info", [t["name"] for t in rpc("tools/list", {})["tools"]])
+                self.assertFalse(rpc("tools/call", {"name": "get_system_info", "arguments": {}})["isError"])
+            for headers in ({}, {**LOCAL, **BEARER}, {"Authorization": "Bearer " + CHATGPT},
+                            {"X-Research-Token": HERMES}, {"Authorization": "Basic " + HERMES},
+                            list(LOCAL.items()) * 2):
+                self.assertEqual(client.post("/mcp", headers=headers).status_code, 401)
+
+    def test_chatgpt_only(self):
+        with self.client(local=CHATGPT) as client:
+            self.assertEqual(client.post("/mcp", headers=BEARER).status_code, 401)
+            self.assertEqual(client.post("/mcp").status_code, 401)
+
+    def test_hermes_only(self):
+        with self.client(hermes=HERMES) as client:
+            self.assertEqual(client.post("/mcp", headers=LOCAL).status_code, 401)
+            self.assertEqual(client.post("/mcp").status_code, 401)
+
+    def test_invalid_credentials(self):
+        for keys in (("", ""), (CHATGPT, CHATGPT), ("short", HERMES), ("", "short")):
+            with self.assertRaises(RuntimeError):
+                self.client(*keys)
+
+
+class SupervisorTests(unittest.TestCase):
+    def test_client_modes(self):
+        import supervisor
+        from unittest.mock import Mock
+
+        for chatgpt, hermes in ((True, ""), (True, HERMES), (False, HERMES)):
+            env = dict(RESEARCH_UID="1000", RESEARCH_GID="1000", MCP_LOCAL_TOKEN=CHATGPT,
+                       HERMES_MCP_TOKEN=hermes)
+            if chatgpt:
+                env.update(CONTROL_PLANE_API_KEY="key", CONTROL_PLANE_TUNNEL_ID="id")
+            else:
+                env["CHATGPT_ENABLED"] = "false"
+            with patch.dict(os.environ, env, clear=True), patch("supervisor.Path.mkdir"), \
+                    patch("supervisor.os.chown"), patch("supervisor.signal.signal"), \
+                    patch("supervisor.threading.Thread"), patch("supervisor.subprocess.Popen") as launch:
+                launch.return_value.poll.return_value = 0
+                supervisor.main(Mock())
+                self.assertEqual(launch.call_count, 1 + int(chatgpt))
+                server = launch.call_args_list[0].kwargs["env"]
+                self.assertNotIn("CONTROL_PLANE_API_KEY", server)
+                self.assertEqual(server["MCP_LOCAL_TOKEN"], CHATGPT if chatgpt else "")
+                self.assertEqual(server["HERMES_MCP_TOKEN"], hermes)
+                if chatgpt:
+                    tunnel = launch.call_args_list[1].kwargs["env"]
+                    self.assertNotIn("HERMES_MCP_TOKEN", tunnel)
+                    self.assertEqual(tunnel["MCP_EXTRA_HEADERS"], "X-Research-Token: " + CHATGPT)

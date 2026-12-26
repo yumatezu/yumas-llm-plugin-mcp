@@ -239,3 +239,16 @@ unavailable after eight seconds, check `docker compose logs --tail=30 gpu-labels
 and `docker compose exec gpu-labels cat /gpu-labels/names.json`. Host procfs
 restrictions can hide other users' names. The tool still returns memory and
 PIDs when the snapshot is missing or expired.
+
+## Local port binding
+
+Compose loads the ignored `compose.override.yaml` alongside `compose.yaml`.
+For a new override, run `cp -n compose.override.example.yaml compose.override.yaml`.
+If a file already exists, merge the example's ports setting into its research
+service. Keep the loopback default unless a trusted private interface is
+required. Restrict access to authorized clients. Use the chosen address in
+health checks and SSH forwarding destinations.
+
+The example uses `!override` to replace the entire ports list. Check
+`docker compose config --quiet` before starting. If Compose rejects the
+tag, update Compose. Check `docker compose port research 18765` after startup.

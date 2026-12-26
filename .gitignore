@@ -12,3 +12,4 @@ state/*
 auth.json
 *.sqlite3*
 *.log
+/compose.override.yaml

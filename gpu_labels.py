@@ -115,7 +115,16 @@ def read_task(directory, users):
             target = entrypoint(argv)
         except OSError:
             pass
-        return dict(name=name, uid=uid, user=users.get(uid, ''), target=target)
+        task = dict(name=name, uid=uid, user=users.get(uid, ''), target=target)
+        try:
+            with open('cgroup', opener=opener, errors='replace') as source:
+                match = re.search(r'/(?:docker/|docker-)([a-f0-9]{64})(?:[.]scope)?(?:/|$)',
+                                  source.read(16384), re.MULTILINE)
+                if match:
+                    task['container_id'] = match[1]
+        except OSError:
+            pass
+        return task
     finally:
         os.close(fd)
 
@@ -124,13 +133,15 @@ def collect(rows, proc=Path('/proc'), passwd=PASSWD):
     users = accounts(passwd)
     names = {}
     for row in csv.reader(rows.splitlines(), skipinitialspace=True):
-        if len(row) != 2 or not row[1].isascii() or not row[1].isdigit():
+        if len(row) not in (2, 3) or not row[1].isascii() or not row[1].isdigit():
             continue
-        gpu, pid = row
+        gpu, pid = row[:2]
         try:
             task = read_task(proc / pid, users)
         except OSError:
             continue
+        if len(row) == 3 and re.fullmatch(r'[0-9]{1,10}', row[2]):
+            task['vram_mib'] = int(row[2])
         names[gpu + '/' + pid] = task
     return names
 
@@ -181,6 +192,6 @@ if __name__ == '__main__':
     os.umask(0o022)
     while True:
         publish(subprocess.check_output(
-            ['nvidia-smi', '--query-compute-apps=gpu_uuid,pid', '--format=csv,noheader'],
+            ['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,used_gpu_memory', '--format=csv,noheader,nounits'],
             timeout=10, text=True))
         time.sleep(2)

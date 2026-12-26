@@ -1,5 +1,8 @@
 """Exercise both client paths against the actual Streamable HTTP app."""
 import os
+import json
+import time
+from gpu_labels import collect
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +26,7 @@ class ClientTests(unittest.TestCase):
         namespace = {"__name__": "isolated_server"}
         exec(compile(source, "server.py", "exec"), namespace)
         self.namespace = namespace
+        self.resources = namespace["docker_resources"]
         self.app = namespace["authenticated_app"]
 
     def client(self, local="", hermes=""):
@@ -41,6 +45,11 @@ class ClientTests(unittest.TestCase):
                 info = rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                           "clientInfo": {"name": "test", "version": "1"}})
                 self.assertEqual(info["serverInfo"]["name"], "yumas-llm-plugin-mcp")
+                tools = {t["name"]: t for t in rpc("tools/list", {})["tools"]}
+                self.assertTrue(tools["get_docker_stats"]["annotations"]["readOnlyHint"])
+                with patch.dict(self.resources.__globals__, docker_resources=lambda: {"containers": []}):
+                    result = rpc("tools/call", {"name": "get_docker_stats", "arguments": {}})
+                    self.assertFalse(result["isError"])
                 self.assertIn("get_system_info", [t["name"] for t in rpc("tools/list", {})["tools"]])
                 self.assertFalse(rpc("tools/call", {"name": "get_system_info", "arguments": {}})["isError"])
             for headers in ({}, {**LOCAL, **BEARER}, {"Authorization": "Bearer " + CHATGPT},
@@ -68,6 +77,30 @@ class ClientTests(unittest.TestCase):
             item, = client.get("/archive/pending", headers={**pull,"X-Archive-Layout":"chat-v1"}).json()
             self.assertEqual(item["folder"], "Hermes-Setup-Title")
             self.assertIn("queued", call("get_archive_status", {"archive_id":item["id"]}, BEARER))
+
+    def test_cache(self):
+        CID = "a" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache, labels = root/'snapshot', root/'labels'
+            read = self.resources
+            with self.assertRaises(RuntimeError):
+                read(cache, labels)
+            cache.write_text(json.dumps(dict(sampled_at=0, containers=[])))
+            with self.assertRaises(RuntimeError):
+                read(cache, labels)
+            cache.write_text(json.dumps(dict(sampled_at=time.time(), containers=[dict(id=CID, name='app')])))
+            self.assertIsNone(read(cache, labels)['containers'][0]['vram_mib'])
+            task = root/'123'
+            task.mkdir()
+            (task/'comm').write_text('runner')
+            for group in ['/docker/'+CID, '/system.slice/docker-'+CID+'.scope']:
+                (task/'cgroup').write_text('0::'+group+'\n')
+                tasks = collect('GPU-1, 123, 40\nGPU-2, 123, 65', root)
+                labels.write_text(json.dumps([time.time(), tasks]))
+                self.assertEqual(read(cache, labels)['containers'][0]['vram_mib'], 105)
+                labels.write_text(json.dumps([0, tasks]))
+                self.assertIsNone(read(cache, labels)['containers'][0]['vram_mib'])
 
     def test_chatgpt_only(self):
         with self.client(local=CHATGPT) as client:

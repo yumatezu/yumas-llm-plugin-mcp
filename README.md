@@ -1,22 +1,87 @@
-# Yuma Research MCP — Docker deployment
+# yumas-llm-plugin-mcp
 
-General-purpose computational research backend for ChatGPT, including GPU and CPU workloads.
+Run CPU and GPU research jobs from ChatGPT and Nous Research Hermes Agent.
+Both clients share one Streamable HTTP server, workspace, job queue and tool set.
+Each credential grants full access, including Python execution. Use both clients
+only for the same trusted operator. Keep port 18765 bound to loopback.
 
-Assumes the existing connection uses OpenAI Secure MCP Tunnel. If not, adapt the tunnel process to the actual provider before starting. Do not expose the MCP port publicly.
+## Installation
 
-1. Clone the repository: `git clone https://github.com/yumatezu/chatgpt-research-mcp.git; cd chatgpt-research-mcp`. Stop your own existing server and tunnel (Ctrl+C in their respective terminals), not other users' processes.
-2. Verify `docker compose version` and `docker run --rm --gpus all ubuntu:22.04 nvidia-smi`. Use administrator-approved Docker access; Docker group access is effectively root.
-3. In the cloned directory: `mkdir -p workspace state; chmod 700 workspace state; cp .env.example .env; chmod 600 .env; nano .env`. Fill UID/GID from `id -u` and `id -g`, a new token from `openssl rand -hex 32`, and existing tunnel ID/runtime API key. Set a released tunnel version if available. Do not share .env.
-4. `cp smoke.py workspace/; docker compose up -d --build --remove-orphans; docker compose logs --tail=100 research`.
-5. Refresh tool discovery in ChatGPT (edit/refresh plugin or reconnect as needed). Test get_gpu_status then execute_python(script="smoke.py"), get_job_results(job_id=...). Expected mean 3.0.
+Clone this repository and enter the checkout. Verify Docker Compose and
+`docker run --rm --gpus all ubuntu:22.04 nvidia-smi`. The default deployment
+requests two NVIDIA GPUs. Docker access grants extensive host privileges.
+
+For a new installation, run the following commands once.
+
+```sh
+mkdir -p workspace state
+chmod 700 workspace state
+cp -n .env.example .env
+chmod 600 .env
+```
+
+Set RESEARCH_UID and RESEARCH_GID in .env from `id -u` and `id -g`.
+Generate each token separately with `openssl rand -hex 32`. Keep all secrets
+out of version control. Choose one configuration.
+
+| Clients | CHATGPT_ENABLED | ChatGPT settings | HERMES_MCP_TOKEN |
+| --- | --- | --- | --- |
+| ChatGPT | true (default) | required | empty |
+| Both | true | required | independent random token |
+| Hermes | false | leave empty | random token |
+
+ChatGPT uses the OpenAI Secure MCP Tunnel. Set CONTROL_PLANE_TUNNEL_ID,
+CONTROL_PLANE_API_KEY and MCP_LOCAL_TOKEN. Existing ChatGPT credentials
+work unchanged. Hermes alone needs no tunnel credentials. The image still
+includes the tunnel binary in all modes.
+
+Run `docker compose up -d --build` and check `docker compose logs --tail=100 research`.
+An unauthenticated `curl -i http://127.0.0.1:18765/mcp` should return 401.
+Refresh the ChatGPT connector if enabled and try `get_system_info`.
+
+## Hermes Agent
+
+Merge [hermes.config.example.yaml](hermes.config.example.yaml) into
+`~/.hermes/config.yaml` under the existing `mcp_servers` key if present.
+Set HERMES_MCP_TOKEN in `~/.hermes/.env` to the same value as on the server.
+Keep this file private (mode 600). Never copy the server's entire .env.
+
+For Hermes on another computer, keep an SSH forward running on that computer.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:18765 user@gpu-host
+```
+
+Replace user@gpu-host with the SSH destination. Run `hermes mcp test yumas`
+and start a new session or use `/reload mcp`. Ask Hermes to call
+`get_system_info`. If Hermes runs in a container, the forward must be
+reachable from its network namespace. Do not expose the port publicly.
+
+## Migrating an existing checkout
+
+Wait for jobs to finish. In the old checkout run `docker compose down`
+**before** switching branches or pulling the rename. Do not use `-v`.
+Keep .env, workspace/ and state/ together. The directory can retain its
+old name. Update the remote URL after GitHub has been renamed.
+
+```sh
+git remote set-url origin https://github.com/yumatezu/yumas-llm-plugin-mcp.git
+```
+
+After updating the checkout, remove any old COMPOSE_PROJECT_NAME override
+to use the new default. The Compose project, image and container use
+`yumas-llm-plugin-mcp`. The service key stays `research` for existing scripts.
+Workspace and job state remain bind mounts.
+Add the Hermes token if desired, then run `docker compose up -d --build`.
+If already on the new code, stop the previous stack using
+`docker compose -p OLD_PROJECT down` with the original project from
+`docker compose ls`. Only one stack can bind the port at a time.
+
+## Runtime and trust model
 
 The container includes scientific Python, PyTorch 2.6.0 and torchvision 0.21.0 cu124, Ultralytics, OpenCV, ONNX Runtime GPU, Transformers, Accelerate, PyULog, PyArrow, openpyxl, scikit-learn and mlflow-skinny. This compatibility baseline targets driver 550.127.05; the image is not yet tested. Use trusted models and inputs only. The combined container has outbound networking for the tunnel; Python jobs also have network access. Do not execute untrusted scripts or expose the plugin to other users. GPU selection is advisory and does not enforce exclusive GPU allocation. CPU-only jobs hide CUDA devices from cooperative libraries, not hostile code. Jobs run one at a time by default, configurable with MAX_JOBS, default 6-hour maximum, and survive chat disconnects but not container restarts; logs and metadata survive restarts. Use dedicated storage quotas if available. The MCP server and jobs share a container and UID; arbitrary Python can access its mounted workspace, job state and local token, so this is for a single trusted operator, not a multi-tenant sandbox. Do not mount host home, SSH keys, Docker socket or Codex credentials. The root supervisor launches MCP and the tunnel under distinct non-root UIDs, with separate environments; the control-plane key is not passed to MCP or jobs. This is weaker than separate containers: the network and resources are shared, and the tunnel's local admin listener may be reachable by jobs. Docker exec defaults to root; use the research UID/GID for routine shells. Docker administrators can access all secrets. The tunnel's upstream token is not an end-user authorization system: restrict the ChatGPT plugin/tunnel to your own account and do not share it. Verify that unauthenticated local requests return 401 before allowing execution. No full Docker or GPU test has been performed on your host.
 
 Codex delegation is deliberately not enabled in this baseline; use your existing host CLI manually or create a separate authenticated agent worker, rather than exposing its credentials to arbitrary Python jobs.
-
-## Single-container migration
-
-Use the same Compose project directory/name as before and ensure jobs are finished before running `docker compose up -d --build --remove-orphans`. If the old deployment was in another directory/project, stop it using `docker compose down` from that old directory first. Keep workspace/state and .env. The only container is `yuma-research-mcp`. Both services restart together if either exits. Use `docker compose logs -f research` for combined logs. No new ports or tunnel ID required. This configuration has not been built or tested on the target server.
 
 ## Research upgrades
 

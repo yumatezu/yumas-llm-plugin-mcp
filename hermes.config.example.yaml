@@ -1,0 +1,6 @@
+# Merge into ~/.hermes/config.yaml. Set HERMES_MCP_TOKEN in ~/.hermes/.env.
+mcp_servers:
+  yumas:
+    url: "http://127.0.0.1:18765/mcp"
+    headers:
+      Authorization: "Bearer ${HERMES_MCP_TOKEN}"

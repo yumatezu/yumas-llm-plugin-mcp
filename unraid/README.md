@@ -33,6 +33,24 @@ and acknowledgements. No NAS password or NAS mount belongs on this host.
 
 ## Unraid (172.22.34.120)
 
+### Unraid Docker tab
+
+Use one installation method per destination. If you already run the receiver,
+edit its existing template instead of creating a duplicate.
+
+1. Create a dedicated writable archive directory owned by 99:100, or adjust
+   the user in Extra Parameters. Place [pull.py](pull.py) in
+   `/mnt/user/appdata/yumas-archive/` and make it readable by the container.
+2. Copy [my-yumas-archive.xml](my-yumas-archive.xml) to
+   `/boot/config/plugins/dockerMan/templates-user/` without overwriting any
+   existing template. In Docker → Add Container select yumas-archive.
+3. Review both paths, enter the dedicated pull token and apply. Enable
+   Autostart in the Docker tab. Keep the template and flash backups private.
+4. Check `docker logs --tail 30 yumas-archive` and archive a small test file.
+   Successful transfers log the archive ID. An idle receiver can be silent.
+
+### Compose or docker run
+
 Use a private, dedicated share on persistent storage with appropriate array or
 pool settings. Create the example Research share in Unraid first or substitute
 an existing share. Use a single receiver per directory. Download only

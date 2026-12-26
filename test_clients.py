@@ -57,6 +57,23 @@ class ClientTests(unittest.TestCase):
                             list(LOCAL.items()) * 2):
                 self.assertEqual(client.post("/mcp", headers=headers).status_code, 401)
 
+    def test_status_and_queue_over_mcp(self):
+        with self.client(CHATGPT, HERMES) as client:
+            def call(name, **arguments):
+                response = client.post("/mcp", headers=LOCAL, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}})
+                result = response.json()["result"]
+                self.assertFalse(result["isError"], result)
+                return json.loads(result["content"][0]["text"])
+            self.assertIn("managed_jobs", call("get_resource_limits"))
+            with patch.dict(self.resources.__globals__, loaded_models=lambda: {"models": []}):
+                self.assertEqual(call("get_ollama_running_models")["models"], [])
+            sha = "c"*40
+            self.assertEqual(call("request_update", commit_sha=sha)["request"]["commit"], sha)
+            self.assertEqual(call("get_update_status")["state"], "awaiting_host_updater")
+            self.assertEqual(call("cancel_update_request")["state"], "no_pending_request")
+
     def test_archive_mcp_boundary(self):
         ns = self.namespace
         ns["archives"] = ns["ArchiveQueue"](ns["ROOT"], ns["STATE"], "c"*64)

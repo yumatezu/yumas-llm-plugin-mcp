@@ -78,5 +78,5 @@ PY
 
 Refresh MCP discovery and check get_docker_stats and get_gpu_processes.
 Use get_service_logs with docker-stats or gpu-labels for collector diagnostics.
-If a collector exits unexpectedly, existing research jobs continue. Restart
-research after the jobs finish to restore the collector.
+If a collector exits unexpectedly, the supervisor relaunches that collector
+with delays from 1 to 60 seconds. Existing research jobs continue.

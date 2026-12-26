@@ -69,6 +69,8 @@ def main(logs):
                         UNRAID_PULL_TOKEN=pull, MCP_LOCAL_TOKEN=token, HERMES_MCP_TOKEN=hermes,
                         MAX_JOB_SECONDS=os.getenv("MAX_JOB_SECONDS", "21600"),
                         MAX_JOBS=os.getenv("MAX_JOBS", "1"))
+    if os.getenv("OLLAMA_BASE_URL"):
+        research_env["OLLAMA_BASE_URL"] = os.environ["OLLAMA_BASE_URL"]
     if token:
         tunnel_env = dict(base, HOME=tunnel_home,
                           CONTROL_PLANE_API_KEY=os.environ["CONTROL_PLANE_API_KEY"],
@@ -81,6 +83,9 @@ def main(logs):
 
     children = []
     readers = []
+    retry = {}
+    failures = {}
+    started = {}
     stopping = False
 
     def shutdown(signum, frame):
@@ -106,29 +111,51 @@ def main(logs):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         children.append((component, proc))
+        started[component] = time.monotonic()
+        readers[:] = [r for r in readers if r.is_alive()]
         reader = threading.Thread(target=logs.capture, args=(component, proc.stdout), daemon=True)
         readers.append(reader)
         reader.start()
         logs.write("supervisor", f"Started {component} (PID {proc.pid})")
         return proc
 
-    exit_code = 0
-    try:
-        # Only the stats process needs the Docker socket. Neither gets client secrets.
-        for name, script, owner in (("docker-stats", "docker_stats", 0),
-                                    ("gpu-labels", "gpu_labels", 65532)):
+    collectors = {"docker-stats": ("docker_stats", 0), "gpu-labels": ("gpu_labels", 65532)}
+
+    def schedule(name, reason):
+        count = min(failures.get(name, 0) + 1, 7)
+        failures[name] = count
+        delay = min(60, 2 ** (count - 1))
+        retry[name] = time.monotonic() + delay
+        logs.write("supervisor", f"{name} {reason}. Retrying in {delay}s")
+
+    def start_collector(name):
+        script, owner = collectors[name]
+        try:
             launch(name, [sys.executable, "-IBu", f"/opt/research/{script}.py"],
                    base, owner, owner, "/")
+        except OSError as exc:
+            schedule(name, type(exc).__name__)
+
+    exit_code = 0
+    try:
+        for name in collectors:
+            start_collector(name)
         launch("mcp", [sys.executable, "/opt/research/server.py"], research_env, uid, gid, "/workspace")
         if token:
             launch("tunnel", ["/usr/local/bin/tunnel-client", "run"], tunnel_env,
                    tunnel_uid, tunnel_uid, tunnel_home)
         while not stopping:
-            exited = [(name, p.poll()) for name, p in children if p.poll() is not None]
+            for name, deadline in list(retry.items()):
+                if time.monotonic() >= deadline:
+                    del retry[name]
+                    start_collector(name)
+            exited = [(name, code) for name, p in children if (code := p.poll()) is not None]
             for name, code in exited[:]:
-                if name in ("docker-stats", "gpu-labels"):
+                if name in collectors:
                     # Never tear down a running experiment for a collector failure.
-                    logs.write("supervisor", f"{name} exited ({code}). Restart research after jobs finish to recover monitoring.")
+                    if time.monotonic() - started[name] >= 60:
+                        failures.pop(name, None)
+                    schedule(name, f"exited ({code})")
                     children[:] = [(n, p) for n, p in children if n != name]
                     exited.remove((name, code))
             if exited:

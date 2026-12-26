@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Validate update script and Compose configurations
@@ -59,8 +59,21 @@ jobs:
           ARCHIVE_DIR: ${{ runner.temp }}
         run: |
           bash -n apply-update.sh
+          bash -n install-updater.sh
           docker compose -f compose.yaml config --quiet
           docker compose -f unraid/compose.yaml config --quiet
           services=$(docker compose -f compose.yaml --profile '*' config --services)
           echo "MCP services: $services"
           test "$services" = research
+
+  updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Deploy a disposable fixture through Git and Docker Compose
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash .github/updater-smoke.sh

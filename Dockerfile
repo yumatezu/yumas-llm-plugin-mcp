@@ -43,13 +43,13 @@ RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --component o
     && /opt/cadquery/bin/python /opt/research/engineering_smoke.py --component cadquery --manifest /opt/research/cadquery-manifest.json
 # These private parent directories gate the host monitoring mounts.
 RUN install -d -m 0700 /opt/docker-private && install -d -m 0710 -g 65532 /opt/gpu-private
-COPY --chmod=0444 gpu_labels.py docker_stats.py /opt/research/
+COPY --chmod=0444 gpu_labels.py docker_stats.py monitoring.py update_queue.py /opt/research/
 COPY server.py supervisor.py service_logs.py archive_queue.py /opt/research/
 # The supervisor drops privileges before starting MCP. A restrictive checkout
 # umask must not leave root-owned application code unreadable by that UID.
 RUN chmod 0755 /opt/research && chmod 0644 /opt/research/server.py /opt/research/supervisor.py /opt/research/service_logs.py /opt/research/archive_queue.py
 USER 65534:65534
-RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py service_logs.py archive_queue.py docker_stats.py gpu_labels.py".split())]'
+RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py service_logs.py archive_queue.py docker_stats.py gpu_labels.py monitoring.py update_queue.py".split())]'
 USER 0:0
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research

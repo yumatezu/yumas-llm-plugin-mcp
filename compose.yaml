@@ -12,6 +12,8 @@ services:
     restart: unless-stopped
     init: true
     user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:18765:18765"
     volumes:
@@ -40,6 +42,7 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       RESEARCH_UID: "${RESEARCH_UID:?Set research UID}"
       RESEARCH_GID: "${RESEARCH_GID:?Set research GID}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
       CHATGPT_ENABLED: "${CHATGPT_ENABLED:-true}"
       HERMES_MCP_TOKEN: "${HERMES_MCP_TOKEN:-}"
       CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:-}"

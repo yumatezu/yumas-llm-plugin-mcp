@@ -8,3 +8,5 @@
 !engineering_smoke.py
 !gpu_labels.py
 !docker_stats.py
+!monitoring.py
+!update_queue.py

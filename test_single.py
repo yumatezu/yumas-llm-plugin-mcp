@@ -62,3 +62,22 @@ class EmbeddedTests(unittest.TestCase):
         with patch("supervisor.time.sleep") as sleep:
             supervisor.main(Mock())
             sleep.assert_called_once_with(0.5)
+
+    def test_restart_only_failed_collector(self):
+        logs = Mock()
+        children = [Mock() for _ in range(5)]
+        self.launch.side_effect = children
+        for p in children:
+            p.poll.return_value = 0
+        for p in children[1:4]:
+            p.poll.side_effect = [None, None, 0, 0]
+        now = [0]
+        def advance(sec):
+            now[0] += sec
+        with patch("supervisor.time.sleep", side_effect=advance), patch(
+                "supervisor.time.monotonic", side_effect=lambda: now[0]):
+            supervisor.main(logs)
+        calls = self.launch.call_args_list
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls[0].args, calls[-1].args)
+        self.assertEqual(now[0], 1)

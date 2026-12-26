@@ -1,4 +1,6 @@
 import hmac
+import update_queue
+from monitoring import cgroup_limits, loaded_models
 from gpu_labels import format_processes
 from archive_queue import ArchiveQueue
 import logging
@@ -159,7 +161,7 @@ def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
     if not p.is_file() or p.suffix != '.py': raise ValueError('Use a workspace Python script')
     if gpu not in ('','0','1','0,1'): raise ValueError('GPU must be empty, 0, 1 or 0,1')
     timeout=max(1,min(int(timeout),MAX_SECONDS))
-    with LOCK:
+    with LOCK, update_queue.lease(STATE) as lock_fd:
         if len(ACTIVE) >= MAX_JOBS: raise ValueError('Concurrent job limit reached')
         if gpu and any(set(gpu.split(',')) & set(g.split(',')) for g in JOB_GPUS.values() if g): raise ValueError('GPU already assigned to another managed job')
         if (STATE / 'update-request.json').exists(): raise ValueError('Update pending; new jobs paused')
@@ -189,10 +191,16 @@ def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
                 proc=subprocess.Popen([str(interpreter),str(p),*args],cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         except Exception:
             db("UPDATE jobs SET state='failed', ended=? WHERE id=?",(time.time(),jid)); raise
+        job_lease = os.dup(lock_fd)
         ACTIVE[jid]=proc
         JOB_GPUS[jid]=gpu
         LOGGER.info("Job %s started (gpu=%s, runtime=%s)", jid, gpu or "cpu", runtime)
     def wait():
+        try:
+            finish()
+        finally:
+            os.close(job_lease)
+    def finish():
         status='completed'
         try:
             rc=proc.wait(timeout=timeout)
@@ -301,31 +309,31 @@ def file_info(filename: str) -> dict:
 @mcp.tool(annotations={'readOnlyHint':True})
 def get_resource_limits() -> dict:
     result={'max_jobs':MAX_JOBS,'managed_jobs':len(ACTIVE)}
-    for name in ('cpu.max','memory.max','memory.current','pids.max'):
-        p=Path('/sys/fs/cgroup')/name
-        if p.exists(): result[name]=p.read_text().strip()
+    result.update(cgroup_limits())
     return result
+
+@mcp.tool(annotations={'readOnlyHint': True})
+def get_ollama_running_models() -> dict:
+    """List resident models via /api/ps. Sizes in bytes overlap Docker GPU data. Null means unknown."""
+    return loaded_models()
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':True})
 def request_update(commit_sha: str) -> dict:
-    """Request deployment of an exact reviewed Git commit. Host approval required; no shell execution."""
-    if not re.fullmatch('[0-9a-f]{40}',commit_sha): raise ValueError('Use full lowercase commit SHA')
+    """Queue an exact origin/main SHA for the host updater. Drains jobs and restarts MCP."""
     with LOCK:
-        if ACTIVE: raise ValueError('Finish all jobs before requesting update')
-        p=STATE/'update-request.json'
-        with p.open('x') as f: json.dump({'commit':commit_sha},f)
-    return {'state':'awaiting_host_approval','commit':commit_sha}
+        return update_queue.enqueue(STATE, commit_sha, len(ACTIVE))
 
 @mcp.tool(annotations={'readOnlyHint':True})
 def get_update_status() -> dict:
-    p=STATE/'update-request.json'
-    if not p.exists(): return {'state':'no_pending_request'}
-    return {'state':'awaiting_host_approval','request':json.loads(p.read_text())}
+    """Check queue, deployment phase, host timer heartbeat and the last result."""
+    with LOCK:
+        return update_queue.status(STATE, len(ACTIVE))
 
 @mcp.tool(annotations={'readOnlyHint':False,'destructiveHint':False})
 def cancel_update_request() -> dict:
-    (STATE/'update-request.json').unlink(missing_ok=True)
-    return {'state':'no_pending_request'}
+    """Cancel a queued request before the host claims it."""
+    with LOCK:
+        return update_queue.cancel(STATE, len(ACTIVE))
 
 # Simulation cases are trusted workspace programs, just like execute_python jobs.
 def case_dir(name):

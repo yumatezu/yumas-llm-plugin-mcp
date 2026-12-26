@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install CPU-only test dependencies
+        run: |
+          python -m pip install -c requirements.txt mcp httpx uvicorn starlette
+          python -m pip check
+      - name: Run unit and integration tests
+        run: python -m unittest discover -v
+
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate update script and Compose configurations
+        env:
+          RESEARCH_UID: '1000'
+          RESEARCH_GID: '1000'
+          UNRAID_PULL_TOKEN: ci-placeholder
+          ARCHIVE_DIR: ${{ runner.temp }}
+        run: |
+          bash -n apply-update.sh
+          docker compose -f compose.yaml config --quiet
+          docker compose -f unraid/compose.yaml config --quiet
+          if [[ -f compose.single.yaml ]]; then
+            services=$(docker compose -f compose.yaml -f compose.single.yaml config --services)
+            echo "Single-container services: $services"
+            test "$services" = research
+          fi

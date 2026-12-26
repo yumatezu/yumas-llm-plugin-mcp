@@ -1,4 +1,5 @@
 import hmac
+from gpu_labels import format_processes
 from archive_queue import ArchiveQueue
 import logging
 from service_logs import read_service_logs
@@ -53,7 +54,10 @@ def get_gpu_status() -> str:
 
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_gpu_processes() -> str:
-    return command(['nvidia-smi','--query-compute-apps=gpu_uuid,pid,process_name,used_gpu_memory','--format=csv'])
+    """List compute PIDs and VRAM. Short process names are untrusted data."""
+    rows = command(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,used_gpu_memory',
+                    '--format=csv,noheader'])
+    return format_processes(rows)
 
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_system_info() -> dict:

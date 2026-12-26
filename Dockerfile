@@ -22,6 +22,11 @@ RUN micromamba create --yes --prefix /opt/cadquery --override-channels \
     -c conda-forge 'python=3.10' 'numpy=1.26.4' 'cadquery=2.5.2' \
     && micromamba clean --all --yes
 
+FROM python:3.10-slim AS gpu-labels
+COPY --chmod=0444 gpu_labels.py /gpu_labels.py
+USER 65532:65532
+ENTRYPOINT ["python", "-IB", "/gpu_labels.py"]
+
 FROM python:3.10-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git procps libgl1 libglib2.0-0 zlib1g && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/requirements.txt
@@ -41,6 +46,7 @@ COPY engineering_smoke.py /opt/research/engineering_smoke.py
 # representative operation is broken in the final runtime image.
 RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --component openvsp --manifest /opt/research/engineering-manifest.json \
     && /opt/cadquery/bin/python /opt/research/engineering_smoke.py --component cadquery --manifest /opt/research/cadquery-manifest.json
+COPY --chmod=0444 gpu_labels.py /opt/research/gpu_labels.py
 COPY server.py supervisor.py service_logs.py archive_queue.py /opt/research/
 # The supervisor drops privileges before starting MCP. A restrictive checkout
 # umask must not leave root-owned application code unreadable by that UID.

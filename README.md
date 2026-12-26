@@ -223,3 +223,19 @@ the OpenVSP community channel and GitHub. The server host must have
 network access and adequate disk space during the build. Top-level
 versions are pinned; transitive dependencies are resolved at build
 time. OpenFOAM and acoustic solvers are not included yet.
+
+## GPU process names
+
+Run `docker compose up -d --build` to build both services. Only the
+`gpu-labels` helper shares the host PID namespace. It runs as UID 65532,
+with no Linux capabilities, network, MCP credentials or workspace mount.
+It samples NVIDIA compute PIDs every two seconds and publishes sanitized
+Linux task names from /proc/PID/comm in a tmpfs mounted read-only by research.
+Names may be truncated, changed by the process, or briefly outdated after
+PID reuse. Treat them as untrusted labels. They do not identify scripts.
+
+The MCP tool queries live VRAM and PID data separately. If names stay
+unavailable after eight seconds, check `docker compose logs --tail=30 gpu-labels`
+and `docker compose exec gpu-labels cat /gpu-labels/names.json`. Host procfs
+restrictions can hide other users' names. The tool still returns memory and
+PIDs when the snapshot is missing or expired.

@@ -1,7 +1,33 @@
 name: yumas-llm-plugin-mcp
 
 services:
+  gpu-labels:
+    build:
+      context: .
+      target: gpu-labels
+    user: "65532:65532"
+    pid: host
+    read_only: true
+    network_mode: none
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 128m
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 2
+              capabilities: [gpu]
+    volumes:
+      - gpu-labels:/gpu-labels
+
   research:
+    depends_on: [gpu-labels]
     image: yumas-llm-plugin-mcp:latest
     container_name: yumas-llm-plugin-mcp
     build:
@@ -15,6 +41,7 @@ services:
       - "127.0.0.1:18765:18765"
     volumes:
       - ./workspace:/workspace
+      - gpu-labels:/gpu-labels:ro
       - ./state:/state
       - service-logs:/var/log/research
     environment:
@@ -54,3 +81,9 @@ services:
 
 volumes:
   service-logs:
+  gpu-labels:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=65532,gid=65532,mode=0755,size=1m,nosuid,nodev,noexec"

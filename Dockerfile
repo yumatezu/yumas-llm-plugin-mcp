@@ -42,6 +42,12 @@ COPY engineering_smoke.py /opt/research/engineering_smoke.py
 RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --component openvsp --manifest /opt/research/engineering-manifest.json \
     && /opt/cadquery/bin/python /opt/research/engineering_smoke.py --component cadquery --manifest /opt/research/cadquery-manifest.json
 COPY server.py supervisor.py service_logs.py /opt/research/
+# The supervisor drops privileges before starting MCP. A restrictive checkout
+# umask must not leave root-owned application code unreadable by that UID.
+RUN chmod 0755 /opt/research && chmod 0644 /opt/research/server.py /opt/research/supervisor.py /opt/research/service_logs.py
+USER 65534:65534
+RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py service_logs.py".split())]'
+USER 0:0
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research
 CMD ["python", "/opt/research/supervisor.py"]

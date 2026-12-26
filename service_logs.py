@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus
 
 LOG_DIR = Path("/var/log/research")
-COMPONENTS = ("mcp", "tunnel", "supervisor")
+COMPONENTS = ("mcp", "tunnel", "supervisor", "gpu-labels", "docker-stats")
 BACKUPS = 2
 MAX_LINE_BYTES = 65536
 
@@ -92,7 +92,7 @@ class ServiceLogs:
 def read_service_logs(component="mcp", lines=100, max_bytes=65536, directory=LOG_DIR):
     """Read a bounded tail across rotations. No arbitrary path access."""
     if component not in COMPONENTS:
-        raise ValueError("Component must be mcp, tunnel or supervisor")
+        raise ValueError("Unknown log component")
     lines = max(1, min(int(lines), 1000))
     limit = max(1, min(int(max_bytes), 262144))
     chunks = []

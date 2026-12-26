@@ -25,7 +25,7 @@ PY
 fi
 printf 'Deploying reviewed commit %s; finish any research jobs first.\n' "$sha"
 git merge --ff-only "$sha"
-docker compose build docker-stats gpu-labels research
+docker compose build --with-dependencies research
 docker compose up -d --no-build research
 rm -f -- state/update-request.json
 docker compose ps research

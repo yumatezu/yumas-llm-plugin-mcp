@@ -419,7 +419,7 @@ def get_simulation_status(job_id: str) -> dict:
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_service_logs(component: str = 'mcp', lines: int = 100,
                      max_bytes: int = 65536) -> dict:
-    """Read recent MCP, tunnel or supervisor logs. Bounded and read-only."""
+    """Read mcp, tunnel, supervisor or embedded gpu-labels and docker-stats logs. Bounded and read-only."""
     return read_service_logs(component, lines, max_bytes)
 
 

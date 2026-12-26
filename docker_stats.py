@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 import re
 import socket
+import os
 import time
 
-SOCKET = '/var/run/docker.sock'
+SOCKET = ('/opt/docker-private/docker.sock' if os.getenv('EMBED_COLLECTORS') == '1'
+          else '/var/run/docker.sock')
 CACHE = Path('/docker-stats/snapshot.json')
 
 

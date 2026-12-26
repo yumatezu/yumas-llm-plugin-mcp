@@ -1,0 +1,32 @@
+# Optional overlay. Use with compose.yaml. Keep legacy helper profiles inactive.
+services:
+  docker-stats:
+    profiles: [separate-collectors]
+  gpu-labels:
+    profiles: [separate-collectors]
+  research:
+    depends_on: !reset []
+    cgroup: host
+    environment:
+      EMBED_COLLECTORS: "1"
+    volumes:
+      - docker-stats:/docker-stats:rw
+      - gpu-labels:/gpu-labels:rw
+      - type: bind
+        source: /var/run/docker.sock
+        target: /opt/docker-private/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc
+        target: /opt/gpu-private/proc
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/passwd
+        target: /opt/gpu-private/passwd
+        read_only: true
+        bind:
+          create_host_path: false

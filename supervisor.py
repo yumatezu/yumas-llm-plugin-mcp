@@ -16,6 +16,21 @@ def main(logs):
     if uid <= 0 or gid <= 0 or uid == tunnel_uid:
         raise RuntimeError("Set a non-root research UID/GID distinct from tunnel UID 65534")
 
+    embedded = os.getenv("EMBED_COLLECTORS") == "1"
+    if embedded:
+        if uid == 65532 or gid == 65532:
+            raise RuntimeError("UID and GID 65532 are reserved for GPU monitoring")
+        for path, group, mode in (("/opt/docker-private", 0, 0o700),
+                                  ("/opt/gpu-private", 65532, 0o710)):
+            info = Path(path).lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+                    info.st_gid != group or stat.S_IMODE(info.st_mode) != mode):
+                raise RuntimeError(f"Invalid collector directory permissions: {path}")
+        for path, owner in (("/gpu-labels", 65532), ("/docker-stats", 0)):
+            info = Path(path).lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+                raise RuntimeError(f"Invalid snapshot directory permissions: {path}")
+
     def private_home(name, owner, group):
         p = Path("/tmp") / name
         p.mkdir(mode=0o700, exist_ok=False)
@@ -97,12 +112,24 @@ def main(logs):
 
     exit_code = 0
     try:
+        if embedded:
+            # Only the stats process needs the Docker socket. Neither gets client secrets.
+            for name, script, owner in (("docker-stats", "docker_stats", 0),
+                                        ("gpu-labels", "gpu_labels", 65532)):
+                launch(name, [sys.executable, "-IBu", f"/opt/research/{script}.py"],
+                       dict(base, EMBED_COLLECTORS="1"), owner, owner, "/")
         launch("mcp", [sys.executable, "/opt/research/server.py"], research_env, uid, gid, "/workspace")
         if token:
             launch("tunnel", ["/usr/local/bin/tunnel-client", "run"], tunnel_env,
                    tunnel_uid, tunnel_uid, tunnel_home)
         while not stopping:
             exited = [(name, p.poll()) for name, p in children if p.poll() is not None]
+            for name, code in exited[:]:
+                if name in ("docker-stats", "gpu-labels"):
+                    # Never tear down a running experiment for a collector failure.
+                    logs.write("supervisor", f"{name} exited ({code}). Restart research after jobs finish to recover monitoring.")
+                    children[:] = [(n, p) for n, p in children if n != name]
+                    exited.remove((name, code))
             if exited:
                 logs.write("supervisor", f"Service exited: {exited}; restarting container")
                 exit_code = 1

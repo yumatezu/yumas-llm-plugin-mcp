@@ -5,6 +5,10 @@ Both clients share one Streamable HTTP server, workspace, job queue and tool set
 Each credential grants full access, including Python execution. Use both clients
 only for the same trusted operator. Keep port 18765 bound to loopback.
 
+## Permanent storage
+
+[Set up the Unraid archive receiver](unraid/README.md) to save completed workspace files from ChatGPT or Hermes. Transfers are disabled until configured.
+
 ## Installation
 
 Clone this repository and enter the checkout. Verify Docker Compose and
@@ -269,7 +273,7 @@ tag, update Compose. Check `docker compose port research 18765` after startup.
 
 On a Linux host with rootful Docker Engine at /var/run/docker.sock and
 Docker Compose 2.15 or newer, wait for managed jobs to finish, then run
-`docker compose up -d --build`. Refresh MCP tool discovery.
+`docker compose up -d --build`. Refresh MCP discovery in ChatGPT and Hermes.
 Call `get_docker_stats()` and compare the container names with `docker ps`
 and the metrics with `docker stats --no-stream`. Sampling times differ.
 

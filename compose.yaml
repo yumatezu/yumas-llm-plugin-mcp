@@ -1,12 +1,33 @@
 name: yumas-llm-plugin-mcp
 
 services:
+  docker-stats:
+    build:
+      context: .
+      target: docker-stats
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 128m
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - docker-stats:/docker-stats
+
   gpu-labels:
     build:
       context: .
       target: gpu-labels
     user: "65532:65532"
     pid: host
+    cgroup: host
     read_only: true
     network_mode: none
     restart: unless-stopped
@@ -33,7 +54,7 @@ services:
           create_host_path: false
 
   research:
-    depends_on: [gpu-labels]
+    depends_on: [gpu-labels, docker-stats]
     image: yumas-llm-plugin-mcp:latest
     container_name: yumas-llm-plugin-mcp
     build:
@@ -48,6 +69,7 @@ services:
     volumes:
       - ./workspace:/workspace
       - gpu-labels:/gpu-labels:ro
+      - docker-stats:/docker-stats:ro
       - ./state:/state
       - service-logs:/var/log/research
     environment:
@@ -87,6 +109,12 @@ services:
 
 volumes:
   service-logs:
+  docker-stats:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "mode=0755,size=8m,nosuid,nodev,noexec"
   gpu-labels:
     driver: local
     driver_opts:

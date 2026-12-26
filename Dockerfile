@@ -22,6 +22,10 @@ RUN micromamba create --yes --prefix /opt/cadquery --override-channels \
     -c conda-forge 'python=3.10' 'numpy=1.26.4' 'cadquery=2.5.2' \
     && micromamba clean --all --yes
 
+FROM python:3.10-slim AS docker-stats
+COPY --chmod=0444 docker_stats.py /docker_stats.py
+ENTRYPOINT ["python", "-IB", "/docker_stats.py"]
+
 FROM python:3.10-slim AS gpu-labels
 COPY --chmod=0444 gpu_labels.py /gpu_labels.py
 USER 65532:65532

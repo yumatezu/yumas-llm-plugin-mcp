@@ -4,10 +4,12 @@ import signal
 import subprocess
 import sys
 import time
+import threading
+import stat
 from pathlib import Path
+from service_logs import LOG_DIR, ServiceLogs
 
-
-def main():
+def main(logs):
     uid = int(os.environ["RESEARCH_UID"])
     gid = int(os.environ["RESEARCH_GID"])
     tunnel_uid = 65534
@@ -58,6 +60,7 @@ def main():
                           LOG_LEVEL="info", LOG_FORMAT="json")
 
     children = []
+    readers = []
     stopping = False
 
     def shutdown(signum, frame):
@@ -67,7 +70,7 @@ def main():
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
 
-    def launch(argv, env, user, group, cwd):
+    def launch(component, argv, env, user, group, cwd):
         # Popen changes cwd before dropping UID/GID on POSIX. The restricted
         # supervisor cannot traverse another UID's private (0700) directory.
         # Start in a public directory and change cwd after the identity switch.
@@ -80,31 +83,37 @@ def main():
             [sys.executable, "-c", bootstrap, cwd, *argv],
             env=env, user=user, group=group, extra_groups=[],
             cwd="/", start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        children.append(proc)
+        children.append((component, proc))
+        reader = threading.Thread(target=logs.capture, args=(component, proc.stdout), daemon=True)
+        readers.append(reader)
+        reader.start()
+        logs.write("supervisor", f"Started {component} (PID {proc.pid})")
         return proc
 
     exit_code = 0
     try:
-        launch([sys.executable, "/opt/research/server.py"], research_env, uid, gid, "/workspace")
+        launch("mcp", [sys.executable, "/opt/research/server.py"], research_env, uid, gid, "/workspace")
         if token:
-            launch(["/usr/local/bin/tunnel-client", "run"], tunnel_env,
+            launch("tunnel", ["/usr/local/bin/tunnel-client", "run"], tunnel_env,
                    tunnel_uid, tunnel_uid, tunnel_home)
         while not stopping:
-            if any(p.poll() is not None for p in children):
-                print("A service exited; restarting the combined container.", flush=True)
+            exited = [(name, p.poll()) for name, p in children if p.poll() is not None]
+            if exited:
+                logs.write("supervisor", f"Service exited: {exited}; restarting container")
                 exit_code = 1
                 break
             time.sleep(0.5)
     finally:
-        for p in children:
+        for _, p in children:
             if p.poll() is None:
                 try:
                     os.killpg(p.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
         deadline = time.monotonic() + 5
-        for p in children:
+        for _, p in children:
             try:
                 p.wait(timeout=max(0.1, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
@@ -113,8 +122,34 @@ def main():
                 except ProcessLookupError:
                     pass
                 p.wait()
+        for reader in readers:
+            reader.join(timeout=1)
+        logs.write("supervisor", f"Services stopped; exit code {exit_code}")
     return exit_code
 
-
 if __name__ == "__main__":
-    sys.exit(main())
+    # This named Docker volume is dedicated to logs. Never write root-owned
+    # service logs into the research user's writable workspace/state mounts.
+    info = LOG_DIR.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError("Service log directory must be root-owned and not group/other-writable")
+    # Allow the configured research group to read files; the directory and
+    # its contents are writable only by the supervisor.
+    log_gid = int(os.environ["RESEARCH_GID"])
+    if log_gid <= 0:
+        raise RuntimeError("Set a non-root research GID")
+    os.chown(LOG_DIR, 0, log_gid)
+    os.chmod(LOG_DIR, 0o750)
+    logs = ServiceLogs(LOG_DIR, secrets=(
+        os.environ.get("HERMES_MCP_TOKEN"), os.environ.get("MCP_LOCAL_TOKEN"), os.environ.get("CONTROL_PLANE_API_KEY"),
+        os.environ.get("CONTROL_PLANE_TUNNEL_ID"),
+    ))
+    logs.write("supervisor", "Starting yumas-llm-plugin-mcp")
+    try:
+        code = main(logs)
+    except Exception as exc:
+        logs.write("supervisor", f"Service startup or runtime failure: {type(exc).__name__}: {exc}")
+        code = 1
+    finally:
+        logs.close()
+    sys.exit(code)

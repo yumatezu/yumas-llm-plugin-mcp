@@ -3,3 +3,7 @@
 !requirements.txt
 !server.py
 !supervisor.py
+!service_logs.py
+!engineering_smoke.py
+!gpu_labels.py
+!docker_stats.py

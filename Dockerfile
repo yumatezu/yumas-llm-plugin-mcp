@@ -12,6 +12,12 @@ RUN python -m pip install --no-cache-dir --prefer-binary \
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && pip check
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
 COPY server.py supervisor.py /opt/research/
+# The supervisor drops privileges before starting MCP. A restrictive checkout
+# umask must not leave root-owned application code unreadable by that UID.
+RUN chmod 0755 /opt/research && chmod 0644 /opt/research/server.py /opt/research/supervisor.py
+USER 65534:65534
+RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py".split())]'
+USER 0:0
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research
 CMD ["python", "/opt/research/supervisor.py"]

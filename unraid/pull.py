@@ -1,4 +1,6 @@
-"""Single Unraid consumer. Never follow URLs or use directory names from the producer."""
+"""Single Unraid consumer. Validate every path component before writing."""
+import ctypes
+import errno
 import hashlib
 import http.client
 import json
@@ -6,11 +8,25 @@ import os
 import re
 import shutil
 import time
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 GIB = 1024**3
 BLOCK = 1024**2
+
+
+def publish(pending, target):
+    """Linux no-replace rename, with a hard-link fallback on older filesystems."""
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is not None:
+        # AT_FDCWD, RENAME_NOREPLACE
+        if rename(-100, os.fsencode(pending), -100, os.fsencode(target), 1) == 0:
+            return
+        code = ctypes.get_errno()
+        if code not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise OSError(code, os.strerror(code))
+    os.link(pending, target)
 
 
 def sync_dir(folder):
@@ -34,7 +50,7 @@ class Receiver:
     def request(self, path, output=None, ack=None):
         cls = http.client.HTTPSConnection if self.url.scheme == 'https' else http.client.HTTPConnection
         conn = cls(self.url.hostname, self.url.port, timeout=60)
-        headers = {'Authorization': 'Bearer ' + self.token}
+        headers = {'Authorization': 'Bearer ' + self.token, 'X-Archive-Layout': 'chat-v1'}
         if ack:
             headers['X-Archive-SHA256'] = ack
         try:
@@ -56,21 +72,36 @@ class Receiver:
                 or len(name.encode()) > 255 or name in ('.','..') or '/' in name or chr(92) in name
                 or not name.isprintable()):
             raise ValueError("Invalid archive entry")
-        final = self.root / key
+        folder = item.get('folder')
+        if folder is None:
+            folder = key  # Previously queued transfers retain their original destination.
+        elif (not isinstance(folder, str) or len(folder.encode()) > 160
+              or not re.fullmatch(r'[^\W_]+(?:-[^\W_]+)*', folder)
+              or re.fullmatch(r'(?i:con|prn|aux|nul|com[0-9]|lpt[0-9]|[a-f0-9]{32})', folder)):
+            raise ValueError("Unsafe chat folder")
+        final = self.root / folder
         target = final / name
-        staging = self.root / '.mcp-incoming'
         if final.is_symlink() or target.is_symlink():
             raise ValueError("Unsafe archive target")
-        if not final.exists():
-            if sum(1 for _ in self.root.iterdir()) >= 10000:
+        if not target.exists():
+            count = used = 0
+            for directory in self.root.iterdir():
+                if directory.is_symlink() or not directory.is_dir():
+                    continue
+                for path in directory.iterdir():
+                    if not path.is_symlink() and path.is_file():
+                        count += 1
+                        used += path.stat().st_size
+            if count >= 10000:
                 raise ValueError("Archive file count limit reached")
-            used = sum(p.stat().st_size for p in self.root.glob('*/*') if p.is_file())
             if used + size > self.limit or shutil.disk_usage(self.root).free < self.reserve + size:
                 raise ValueError("Archive quota or free space reserve reached")
-            staging.mkdir(mode=0o700)
-            pending = staging / name
+            final.mkdir(mode=0o700, exist_ok=True)
+            # Same directory keeps staging on the same backing disk on Unraid.
+            tmp = tempfile.NamedTemporaryFile(dir=final, prefix='.mcp-', delete=False)
+            pending = Path(tmp.name)
             try:
-                with pending.open('xb') as out:
+                with tmp as out:
                     def copy(response):
                         if response.length != size:
                             raise ValueError("Unexpected content length")
@@ -79,19 +110,18 @@ class Receiver:
                     self.request(key+'/data', output=copy)
                     out.flush()
                     os.fsync(out.fileno())
-                self.verify(staging / name, size, digest)
-                sync_dir(staging)
-                staging.rename(final)
+                self.verify(pending, size, digest)
+                # Atomic publication without replacing an existing file.
+                publish(pending, target)
             finally:
-                if staging.exists():
-                    pending.unlink(missing_ok=True)
-                    staging.rmdir()
+                pending.unlink(missing_ok=True)
         else:
             # The last acknowledgement may have been lost.
             self.verify(target, size, digest)
+        sync_dir(final)
         sync_dir(self.root)
         self.request(key+'/ack', ack=digest)
-        print(f"Archived {key} ({size} bytes)", flush=True)
+        print(f"Archived {key} as {folder}/{name} ({size} bytes)", flush=True)
 
     @staticmethod
     def verify(path, size, digest):

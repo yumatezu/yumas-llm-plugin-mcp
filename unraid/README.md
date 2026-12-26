@@ -1,12 +1,38 @@
 # Archive research results on Unraid
 
-ChatGPT or Hermes calls `archive_to_unraid(filename="results/run.csv")`.
+ChatGPT or Hermes calls `archive_to_unraid(filename="results/run.csv", chat_title="Hermes Setup Title")`.
 The tool takes a snapshot of a completed regular file relative to the workspace.
 The Unraid receiver polls every 30 seconds, downloads it, verifies the saved
-bytes against the snapshot SHA-256 and publishes `<id>/run.csv` before sending
+bytes against the snapshot SHA-256 and publishes `Hermes-Setup-Title/run.csv` before sending
 an acknowledgement. Poll `get_archive_status(archive_id="<id>")` from either
 client. Wait for `archived` and verify on the NAS before removing originals.
 Only the staging copy on the research host is removed on acknowledgement.
+
+## Chat folders
+
+Pass the current conversation title as `chat_title` on every call. If the
+client cannot see the title, provide a label once in the conversation and
+ask it to reuse that label. The archive service has no access to chat history.
+Treat the title as data visible to the shared research host.
+
+Spaces and punctuation become hyphens. The server keeps Unicode letters
+and numbers and limits the folder name to 160 UTF-8 bytes. Titles that
+normalize to the same name share a folder. Changing the label affects future
+uploads only. The queue reserves filenames in order, so later copies become
+`run-2.csv`, `run-3.csv`, etc. Keep the queue database to retain those
+reservations. A conflicting file created manually blocks delivery if its
+contents differ. Read the returned `folder` and `filename` for the exact path.
+
+### Upgrading from UUID folders
+
+1. Stop the receiver between transfers, replace its mounted `pull.py` with
+   the version in this directory, then restart it. Recreate the container
+   for a single-file bind mount. Keep the existing token and UID/GID.
+2. Update and rebuild the research service as below. Refresh the MCP tools
+   in ChatGPT and Hermes. The new server holds titled transfers until a
+   compatible receiver polls. Old queued entries keep their UUID folders.
+3. Verify a small transfer. Existing data stays in place. Historical records
+   have no chat title, so they cannot be reliably grouped automatically.
 
 ## Research host (172.22.34.113)
 
@@ -127,8 +153,8 @@ When updating the script, recreate the receiver to refresh its file mount.
 - The worker retries the first 16 pending entries each poll. A failed download
   starts over. An existing matching copy is acknowledged again without
   overwriting it. Check receiver logs if a transfer stays queued. Inspect
-  .interrupted-* folders after abrupt shutdowns. The directory reserves
-  .mcp-incoming for staging. Keep it free of unrelated files.
+  hidden .mcp-* temporary files after abrupt shutdowns. The destination
+  must support atomic no-replace renames or hard links.
 - The receiver stops accepting new files at 10,000 entries, its configured
   byte budget or the free-space reserve. These are application checks, not
   filesystem quotas. No retention policy deletes archived results.

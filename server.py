@@ -372,9 +372,12 @@ archives = ArchiveQueue(ROOT, STATE, os.getenv("UNRAID_PULL_TOKEN", ""))
 
 
 @mcp.tool()
-def archive_to_unraid(filename: str) -> dict:
-    """Queue a completed workspace file for Unraid. Keep the original. Returns an ID for polling."""
-    return archives.enqueue(filename)
+def archive_to_unraid(filename: str, chat_title: str) -> dict:
+    """Archive a workspace file under the current chat title. Pass the exact chat
+    title or the user's chosen folder label as chat_title. If unavailable, ask
+    once and reuse that label for this chat. Keep the original. Returns the
+    folder, destination filename and transfer ID for polling."""
+    return archives.enqueue(filename, chat_title)
 
 
 @mcp.tool(annotations={'readOnlyHint': True})

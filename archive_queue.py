@@ -2,7 +2,9 @@
 import hashlib
 import hmac
 import os
+import re
 import sqlite3
+import unicodedata
 import stat
 import threading
 import uuid
@@ -15,6 +17,18 @@ from starlette.routing import Route
 
 GIB = 1024**3
 CHUNK = 1024**2
+
+
+def chat_folder(title):
+    # Preserve case and Unicode letters, including Japanese chat titles.
+    title = unicodedata.normalize('NFKC', title)
+    folder = re.sub(r'[\W_]+', '-', title).strip('-')
+    folder = folder.encode()[:160].decode('utf-8', 'ignore').rstrip('-')
+    if not folder:
+        raise ValueError("Supply a chat title containing letters or numbers")
+    if re.fullmatch(r'(?i:con|prn|aux|nul|com[0-9]|lpt[0-9]|[a-f0-9]{32})', folder):
+        folder = 'Chat-' + folder
+    return folder
 
 
 @contextmanager
@@ -56,6 +70,9 @@ class ArchiveQueue:
         self.folder.mkdir(mode=0o700, exist_ok=True)
         self.query("""CREATE TABLE IF NOT EXISTS transfers (
             id TEXT PRIMARY KEY, filename TEXT, size INTEGER, sha256 TEXT, state TEXT)""")
+        if 'folder' not in {row['name'] for row in self.query('PRAGMA table_info(transfers)')}:
+            self.query("ALTER TABLE transfers ADD COLUMN folder TEXT")
+        self.query("CREATE UNIQUE INDEX IF NOT EXISTS destinations ON transfers(folder, filename)")
         # One MCP process owns this directory. Recover interrupted staging/cleanup.
         for p in self.folder.glob('*.blob'):
             if not self.query("SELECT 1 FROM transfers WHERE id=? AND state='queued'", (p.stem,)):
@@ -74,9 +91,26 @@ class ArchiveQueue:
             raise ValueError("Unknown archive ID")
         return rows[0]
 
-    def enqueue(self, filename):
+    def destination_name(self, folder, name):
+        # Reserve filenames across pending and completed copies, including retries.
+        taken = {row['filename'].casefold() for row in self.query(
+            "SELECT filename FROM transfers WHERE folder=?", (folder,))}
+        suffix = Path(name).suffix
+        stem = name.removesuffix(suffix)
+        candidate = name
+        number = 1
+        while candidate.casefold() in taken:
+            number += 1
+            tail = f'-{number}{suffix}'
+            if len(tail.encode()) >= 255:
+                raise ValueError("Rename the file with a shorter extension")
+            candidate = stem.encode()[:255-len(tail.encode())].decode('utf-8', 'ignore') + tail
+        return candidate
+
+    def enqueue(self, filename, chat_title):
         if not self.token:
             raise ValueError("Set UNRAID_PULL_TOKEN to enable archiving")
+        folder = chat_folder(chat_title)
         with self.lock, source_file(self.root, filename) as src:
             before = os.fstat(src.fileno())
             used = self.query("SELECT COALESCE(SUM(size),0) AS n FROM transfers WHERE state='queued'")[0]['n']
@@ -84,6 +118,7 @@ class ArchiveQueue:
                 raise ValueError("Unsupported filename")
             if before.st_size > 10*GIB or used + before.st_size > 20*GIB:
                 raise ValueError("Archive limit exceeded (10 GiB/file, 20 GiB queued)")
+            name = self.destination_name(folder, Path(filename).name)
             key = uuid.uuid4().hex
             blob = self.folder / (key + '.blob')
             digest = hashlib.sha256()
@@ -101,8 +136,8 @@ class ArchiveQueue:
                         raise ValueError("File changed during copy")
                     out.flush()
                     os.fsync(out.fileno())
-                    self.query("INSERT INTO transfers VALUES (?,?,?,?,'queued')",
-                               (key, Path(filename).name, before.st_size, digest.hexdigest()))
+                    self.query("INSERT INTO transfers (id, filename, size, sha256, state, folder) VALUES (?,?,?,?,'queued',?)",
+                               (key, name, before.st_size, digest.hexdigest(), folder))
                 except BaseException:
                     blob.unlink(missing_ok=True)
                     raise
@@ -115,7 +150,10 @@ class ArchiveQueue:
         await self.app(scope, receive, send)
 
     def pending(self, request):
-        return JSONResponse(self.query("SELECT * FROM transfers WHERE state='queued' ORDER BY rowid LIMIT 16"))
+        # Legacy receivers would silently publish new transfers under UUIDs.
+        legacy = "" if request.headers.get("x-archive-layout") == "chat-v1" else " AND folder IS NULL"
+        return JSONResponse(self.query("SELECT * FROM transfers WHERE state='queued'" +
+                                       legacy + " ORDER BY rowid LIMIT 16"))
 
     def download(self, request):
         key = request.path_params['key']

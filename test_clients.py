@@ -63,8 +63,10 @@ class ClientTests(unittest.TestCase):
                 result = response.json()["result"]
                 self.assertFalse(result["isError"], result)
                 return result["content"][0]["text"]
-            self.assertIn("queued", call("archive_to_unraid", {"filename":"example.txt"}, LOCAL))
-            item, = client.get("/archive/pending", headers=pull).json()
+            self.assertIn("queued", call("archive_to_unraid", {"filename":"example.txt","chat_title":"Hermes Setup Title"}, LOCAL))
+            self.assertEqual(client.get("/archive/pending", headers=pull).json(), [])
+            item, = client.get("/archive/pending", headers={**pull,"X-Archive-Layout":"chat-v1"}).json()
+            self.assertEqual(item["folder"], "Hermes-Setup-Title")
             self.assertIn("queued", call("get_archive_status", {"archive_id":item["id"]}, BEARER))
 
     def test_chatgpt_only(self):

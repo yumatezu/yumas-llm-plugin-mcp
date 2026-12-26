@@ -229,10 +229,26 @@ time. OpenFOAM and acoustic solvers are not included yet.
 Run `docker compose up -d --build` to build both services. Only the
 `gpu-labels` helper shares the host PID namespace. It runs as UID 65532,
 with no Linux capabilities, network, MCP credentials or workspace mount.
-It samples NVIDIA compute PIDs every two seconds and publishes sanitized
-Linux task names from /proc/PID/comm in a tmpfs mounted read-only by research.
-Names may be truncated, changed by the process, or briefly outdated after
-PID reuse. Treat them as untrusted labels. They do not identify scripts.
+It samples NVIDIA compute PIDs every two seconds. Only the helper mounts
+the host /etc/passwd read-only for local username lookup. It reads comm,
+status and a bounded cmdline prefix for GPU tasks. Only selected fields go
+into a tmpfs mounted read-only by research. The original four CSV columns
+are followed by these fields.
+
+| Field | Meaning |
+| --- | --- |
+| effective_user | Local host account matching the effective UID, blank if unmapped |
+| effective_uid | Numeric effective UID visible to the helper |
+| entrypoint | Recognized script path as invoked, Python module, or Uvicorn app |
+
+An account can belong to a container or shared service. It does not prove
+who submitted a job. Directory service accounts may have only a UID.
+Recreate the helper after replacing the host passwd file to refresh its bind.
+Arguments after the launch target, environment variables and inline Python
+source are omitted. Script paths can reveal project names. Treat all labels
+as untrusted. Relative paths are not resolved. Wrappers, modified process
+titles, notebooks, worker processes and restricted procfs may leave fields
+blank or identify a launcher. Names may briefly lag after PID reuse.
 
 The MCP tool queries live VRAM and PID data separately. If names stay
 unavailable after eight seconds, check `docker compose logs --tail=30 gpu-labels`

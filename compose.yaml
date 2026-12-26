@@ -25,6 +25,12 @@ services:
               capabilities: [gpu]
     volumes:
       - gpu-labels:/gpu-labels
+      - type: bind
+        source: /etc/passwd
+        target: /host-passwd
+        read_only: true
+        bind:
+          create_host_path: false
 
   research:
     depends_on: [gpu-labels]

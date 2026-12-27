@@ -51,11 +51,18 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Keep private network addresses out of the public repository
+        run: |
+          pattern='\b(10(\.\d+){3}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|192\.168(\.\d+){2})\b'
+          if git grep -nP "$pattern"; then
+            echo "Move these addresses to .env or compose.override.yaml"; exit 1
+          fi
       - name: Validate update script and Compose configurations
         env:
           RESEARCH_UID: '1000'
           RESEARCH_GID: '1000'
           UNRAID_PULL_TOKEN: ci-placeholder
+          RESEARCH_URL: http://research.example:18765
           ARCHIVE_DIR: ${{ runner.temp }}
         run: |
           bash -n apply-update.sh

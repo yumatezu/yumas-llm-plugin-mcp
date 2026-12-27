@@ -1,3 +1,5 @@
+# Copy to compose.override.yaml, which Git ignores. Keep real addresses there.
+# For LAN clients, replace 127.0.0.1 with this server's LAN address.
 services:
   hermes:
     ports: !override

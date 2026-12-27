@@ -10,7 +10,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
     environment:
-      RESEARCH_URL: "${RESEARCH_URL:-http://172.22.34.113:18765}"
+      RESEARCH_URL: "${RESEARCH_URL:?Set RESEARCH_URL in .env, for example http://RESEARCH_HOST_IP:18765}"
       UNRAID_PULL_TOKEN: "${UNRAID_PULL_TOKEN:?Set a dedicated pull token}"
       MAX_TOTAL_GIB: "${MAX_TOTAL_GIB:-100}"
       MIN_FREE_GIB: "${MIN_FREE_GIB:-10}"

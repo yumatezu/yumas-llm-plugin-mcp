@@ -6,6 +6,7 @@ from archive_queue import ArchiveQueue
 import logging
 from service_logs import read_service_logs
 import base64, hashlib, re, json
+from contextvars import ContextVar
 import uvicorn
 from starlette.responses import PlainTextResponse
 import os, sys, platform, shutil, subprocess, sqlite3, threading, uuid, signal, time
@@ -23,6 +24,9 @@ STATE.mkdir(exist_ok=True)
 DB = STATE / 'jobs.sqlite3'
 LOCK = threading.RLock()
 ACTIVE = {}
+# Assistant making the current request, as named by its gateway container.
+CLIENT = ContextVar('client', default=None)
+CLIENTS = ('chatgpt', 'hermes', 'claude')
 JOB_GPUS = {}
 MAX_JOBS = int(os.getenv('MAX_JOBS', '1'))
 MAX_SECONDS = int(os.getenv('MAX_JOB_SECONDS', '21600'))
@@ -34,6 +38,8 @@ def db(sql, args=()):
         return [dict(r) for r in c.execute(sql, args).fetchall()]
 
 db('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT, created REAL, ended REAL, code INTEGER, detail TEXT)')
+# A separate table keeps the jobs schema readable by a rolled-back image.
+db('CREATE TABLE IF NOT EXISTS job_clients (id TEXT PRIMARY KEY, client TEXT)')
 db("UPDATE jobs SET state='interrupted', ended=? WHERE state IN ('running','queued')", (time.time(),))
 
 def path(name):
@@ -174,6 +180,7 @@ def launch(script, args, gpu, timeout, *, inputs=None, runtime='research'):
             env['PATH'] = str(interpreter.parent) + ':' + env.get('PATH', os.defpath)
             env['MPLBACKEND'] = 'Agg'
         db('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'running',time.time(),None,None,'simulation:' + script if inputs is not None else script))
+        db('INSERT INTO job_clients VALUES (?,?)', (jid, CLIENT.get()))
         try:
             cwd = ROOT
             if inputs is not None:
@@ -235,11 +242,13 @@ def submit_gpu_job(script: str, args: list[str]=[], gpu: str='0', timeout_second
 
 @mcp.tool(annotations={'readOnlyHint':True})
 def get_job_status(job_id: str) -> dict:
-    getjob(job_id); return db('SELECT * FROM jobs WHERE id=?',(job_id,))[0]
+    """Job state. client is the assistant that submitted it, null if unknown."""
+    getjob(job_id); return db('SELECT jobs.*, client FROM jobs LEFT JOIN job_clients USING (id) WHERE id=?',(job_id,))[0]
 
 @mcp.tool(annotations={'readOnlyHint':True})
 def list_jobs() -> list[dict]:
-    return db('SELECT * FROM jobs ORDER BY created DESC LIMIT 100')
+    """Latest 100 jobs from every assistant. client is the one that submitted it."""
+    return db('SELECT jobs.*, client FROM jobs LEFT JOIN job_clients USING (id) ORDER BY created DESC LIMIT 100')
 
 @mcp.tool(annotations={'readOnlyHint':True})
 def get_job_results(job_id: str, max_bytes: int=65536) -> dict:
@@ -427,7 +436,7 @@ def get_simulation_status(job_id: str) -> dict:
 @mcp.tool(annotations={'readOnlyHint': True})
 def get_service_logs(component: str = 'mcp', lines: int = 100,
                      max_bytes: int = 65536) -> dict:
-    """Read mcp, tunnel, supervisor or embedded gpu-labels and docker-stats logs. Bounded and read-only."""
+    """Read mcp, supervisor, gpu-labels, docker-stats, tunnel (OpenAI), claude-tunnel, or a chatgpt, hermes or claude gateway log. Bounded and read-only."""
     return read_service_logs(component, lines, max_bytes)
 
 
@@ -451,34 +460,28 @@ def get_archive_status(archive_id: str) -> dict:
 
 def authenticated_app():
     local = os.getenv('MCP_LOCAL_TOKEN', '').encode()
-    hermes = os.getenv('HERMES_MCP_TOKEN', '').encode()
-    if local == hermes or any(0 < len(key) < 32 for key in (local, hermes)):
-        raise RuntimeError("Configure at least one distinct, strong MCP token")
+    if len(local) < 32:
+        raise RuntimeError("MCP_LOCAL_TOKEN must have at least 32 characters")
     app = mcp.streamable_http_app()
     async def authenticated(scope, receive, send):
         if scope['type'] == 'http':
             if scope["path"].startswith("/archive/"):
                 return await archives(scope, receive, send)
-            headers = [(k.lower(), v) for k, v in scope.get('headers', [])
-                       if k.lower() in (b'x-research-token', b'authorization')]
-            valid = False
-            if len(headers) == 1:
-                key, value = headers[0]
-                if key == b'x-research-token' and local:
-                    valid = hmac.compare_digest(value, local)
-                elif key == b'authorization' and hermes:
-                    scheme, _, credential = value.partition(b' ')
-                    valid = scheme.lower() == b'bearer' and hmac.compare_digest(credential, hermes)
-            if not valid:
+            # Only the assistant gateways hold this token.
+            values = [v for k, v in scope.get('headers', []) if k.lower() == b'x-research-token']
+            if len(values) != 1 or not hmac.compare_digest(values[0], local):
                 await PlainTextResponse('Unauthorized', status_code=401)(scope, receive, send)
                 return
         if scope['type'] != 'http':
             await app(scope, receive, send)
             return
+        name = dict(scope.get('headers', [])).get(b'x-research-client', b'').decode('latin-1')
+        client = name if name in CLIENTS else None
+        CLIENT.set(client)
         request_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         response_code = None
-        LOGGER.info("MCP HTTP %s started (%s)", request_id, scope.get('method', 'unknown'))
+        LOGGER.info("MCP HTTP %s started (%s, client=%s)", request_id, scope.get('method', 'unknown'), client)
 
         async def logged_send(message):
             nonlocal response_code

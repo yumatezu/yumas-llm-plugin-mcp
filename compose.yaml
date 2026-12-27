@@ -1,6 +1,68 @@
 name: yumas-llm-plugin-mcp
 
+# One container per assistant. They hold that assistant's credentials and forward
+# to research, which owns the shared workspace, job queue and GPUs. No
+# depends_on: changing one assistant must never recreate research and kill jobs.
+x-assistant: &assistant
+  image: yumas-llm-plugin-mcp:latest
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  user: "0:0"
+  volumes:
+    - service-logs:/var/log/research
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  cap_add: [SETUID, SETGID, KILL, CHOWN]
+  security_opt: [no-new-privileges:true]
+  cpus: 1
+  mem_limit: 512m
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
+  chatgpt:
+    <<: *assistant
+    container_name: yumas-mcp-chatgpt
+    command: [python, /opt/research/supervisor.py, chatgpt]
+    environment:
+      CHATGPT_ENABLED: "${CHATGPT_ENABLED:-true}"
+      CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:-}"
+      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:-}"
+      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
+
+  # Also serves the Unraid archive endpoint on the same port.
+  hermes:
+    <<: *assistant
+    container_name: yumas-mcp-hermes
+    command: [python, /opt/research/supervisor.py, hermes]
+    ports:
+      - "127.0.0.1:18765:18765"
+    environment:
+      HERMES_MCP_TOKEN: "${HERMES_MCP_TOKEN:-}"
+      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
+
+  claude:
+    <<: *assistant
+    container_name: yumas-mcp-claude
+    command: [python, /opt/research/supervisor.py, claude]
+    ports:
+      - "127.0.0.1:18767:18765"
+    environment:
+      CLAUDE_ENABLED: "${CLAUDE_ENABLED:-false}"
+      CLAUDE_MCP_TOKEN: "${CLAUDE_MCP_TOKEN:-}"
+      CLAUDE_TUNNEL_TOKEN: "${CLAUDE_TUNNEL_TOKEN:-}"
+      CLAUDE_ACCESS_TEAM_DOMAIN: "${CLAUDE_ACCESS_TEAM_DOMAIN:-}"
+      CLAUDE_ACCESS_AUD: "${CLAUDE_ACCESS_AUD:-}"
+      CLAUDE_ACCESS_EMAIL: "${CLAUDE_ACCESS_EMAIL:-}"
+      MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
+
   research:
     cgroup: host
     image: yumas-llm-plugin-mcp:latest
@@ -9,13 +71,12 @@ services:
       context: .
       args:
         TUNNEL_VERSION: "${TUNNEL_VERSION:-latest}"
+        CLOUDFLARED_VERSION: "${CLOUDFLARED_VERSION:-2026.10.2}"
     restart: unless-stopped
     init: true
     user: "0:0"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    ports:
-      - "127.0.0.1:18765:18765"
     volumes:
       - ./workspace:/workspace
       - type: bind
@@ -43,10 +104,6 @@ services:
       RESEARCH_UID: "${RESEARCH_UID:?Set research UID}"
       RESEARCH_GID: "${RESEARCH_GID:?Set research GID}"
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
-      CHATGPT_ENABLED: "${CHATGPT_ENABLED:-true}"
-      HERMES_MCP_TOKEN: "${HERMES_MCP_TOKEN:-}"
-      CONTROL_PLANE_API_KEY: "${CONTROL_PLANE_API_KEY:-}"
-      CONTROL_PLANE_TUNNEL_ID: "${CONTROL_PLANE_TUNNEL_ID:-}"
       MCP_LOCAL_TOKEN: "${MCP_LOCAL_TOKEN:-}"
       MAX_JOB_SECONDS: "${MAX_JOB_SECONDS:-21600}"
       UNRAID_PULL_TOKEN: "${UNRAID_PULL_TOKEN:-}"

@@ -14,6 +14,7 @@ import update_queue as queue
 STATE = ROOT / 'state'
 IMAGE = 'yumas-llm-plugin-mcp:latest'
 COMPOSE = ('docker', 'compose')
+SERVICES = {'research', 'chatgpt', 'hermes', 'claude'}
 HEALTH = """
 import http.client, json, time, pathlib
 conn = http.client.HTTPConnection('127.0.0.1', 18765, timeout=3)
@@ -24,6 +25,13 @@ for name, limit in [('/gpu-labels/names.json',8),('/docker-stats/snapshot.json',
     stamp = data[0] if isinstance(data,list) else data['sampled_at']
     if not 0 <= time.time()-stamp < limit: raise SystemExit(1)
 """
+# Research itself answers this path, so 401 proves the gateway can reach it.
+GATEWAY_HEALTH = """
+import http.client
+conn = http.client.HTTPConnection('127.0.0.1', 18765, timeout=5)
+conn.request('GET','/archive/pending')
+if conn.getresponse().status != 401: raise SystemExit(1)
+"""
 
 
 def run(*args, timeout=120, capture=True):
@@ -33,13 +41,20 @@ def run(*args, timeout=120, capture=True):
     return p.stdout.strip() if capture else ''
 
 
+def services(*args):
+    return set(run(*COMPOSE, *args).split())
+
+
 def ready():
     for attempt in range(20):
         try:
             run(*COMPOSE, 'exec', '-T', 'research', 'python', '-I', '-c', HEALTH, timeout=10)
-            return True
+            run(*COMPOSE, 'exec', '-T', 'hermes', 'python', '-I', '-c', GATEWAY_HEALTH, timeout=10)
+            if services('ps', '--status', 'running', '--services') == SERVICES:
+                return True
         except (subprocess.SubprocessError, OSError):
-            time.sleep(3)
+            pass
+        time.sleep(3)
     return False
 
 
@@ -62,8 +77,8 @@ def deploy(sha, report):
     run('git', 'merge', '--ff-only', sha)
     if run('git', 'rev-parse', 'HEAD') != sha:
         raise RuntimeError('Checkout changed')
-    if run(*COMPOSE, '--profile', '*', 'config', '--services') != 'research':
-        raise RuntimeError('Expected one research service')
+    if services('--profile', '*', 'config', '--services') != SERVICES:
+        raise RuntimeError('Unexpected Compose services')
     report('building')
     replaced = False
     try:
@@ -72,7 +87,7 @@ def deploy(sha, report):
             raise RuntimeError('Checkout changed while building')
         report('restarting')
         replaced = True
-        run(*COMPOSE, 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate', 'research')
+        run(*COMPOSE, 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate')
         report('verifying')
         if not ready():
             raise RuntimeError('Readiness check failed')
@@ -80,7 +95,7 @@ def deploy(sha, report):
         run('docker', 'image', 'tag', old, IMAGE)
         if replaced:
             report('restoring_image')
-            run(*COMPOSE, 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate', 'research')
+            run(*COMPOSE, 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate')
             if not ready():
                 raise RuntimeError('Previous image failed readiness check')
             return 'rolled_back'

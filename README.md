@@ -1,8 +1,8 @@
 # yumas-llm-plugin-mcp
 
-Run CPU and GPU research jobs from ChatGPT and Nous Research Hermes Agent.
-Both clients share one Streamable HTTP server, workspace, job queue and tool set.
-Each credential grants full access, including Python execution. Use both clients
+Run CPU and GPU research jobs from ChatGPT, Claude and Nous Research Hermes Agent.
+All clients share one Streamable HTTP server, workspace, job queue and tool set.
+Each credential grants full access, including Python execution. Use them
 only for the same trusted operator. Keep port 18765 bound to loopback.
 
 ## Permanent storage
@@ -11,10 +11,11 @@ only for the same trusted operator. Keep port 18765 bound to loopback.
 
 ## Installation
 
-The MCP server runs in one container, `yumas-llm-plugin-mcp`. It requires
+Each assistant has its own container in front of one shared research container.
+See [Containers](CONTAINERS.md) for the layout. It requires
 rootful Linux Docker with a local Docker socket. Reserve UID and GID 65532
-for GPU monitoring. Review [host access and migration](SINGLE-CONTAINER.md)
-before upgrading from a deployment with separate collectors.
+for GPU monitoring. Review [host access and migration](CONTAINERS.md)
+before upgrading from the single-container release.
 
 Clone this repository and enter the checkout. Verify Docker Compose and
 `docker run --rm --gpus all ubuntu:22.04 nvidia-smi`. The default deployment
@@ -31,7 +32,7 @@ chmod 600 .env
 
 Set RESEARCH_UID and RESEARCH_GID in .env from `id -u` and `id -g`.
 Generate each token separately with `openssl rand -hex 32`. Keep all secrets
-out of version control. Choose one configuration.
+out of version control. MCP_LOCAL_TOKEN is always required. Choose one configuration.
 
 | Clients | CHATGPT_ENABLED | ChatGPT settings | HERMES_MCP_TOKEN |
 | --- | --- | --- | --- |
@@ -41,10 +42,12 @@ out of version control. Choose one configuration.
 
 ChatGPT uses the OpenAI Secure MCP Tunnel. Set CONTROL_PLANE_TUNNEL_ID,
 CONTROL_PLANE_API_KEY and MCP_LOCAL_TOKEN. Existing ChatGPT credentials
-work unchanged. Hermes alone needs no tunnel credentials. The image still
-includes the tunnel binary in all modes.
+work unchanged. Claude is off by default and can join any row above or run
+alone: see [Claude clients](CLAUDE-CLIENTS.md). Hermes alone needs no tunnel credentials. The image still
+includes both tunnel binaries in all modes.
 
-Run `docker compose up -d --build` and check `docker compose logs --tail=100 research`.
+Run `docker compose build research`, then `docker compose up -d`, and check
+`docker compose logs --tail=100`.
 An unauthenticated `curl -i http://127.0.0.1:18765/mcp` should return 401.
 Refresh the ChatGPT connector if enabled and try `get_system_info`.
 
@@ -82,14 +85,14 @@ to use the new default. The Compose project, image and container use
 `yumas-llm-plugin-mcp`. The service key stays `research` for existing scripts.
 Changing the project name creates a fresh service log volume. The old log
 volume is retained separately. Workspace and job state remain bind mounts.
-Add the Hermes token if desired, then run `docker compose up -d --build`.
+Add the Hermes token if desired, then run `docker compose build research` and `docker compose up -d`.
 If already on the new code, stop the previous stack using
 `docker compose -p OLD_PROJECT down` with the original project from
 `docker compose ls`. Only one stack can bind the port at a time.
 
 ## Runtime and trust model
 
-The container includes scientific Python, PyTorch 2.6.0 and torchvision 0.21.0 cu124, Ultralytics, OpenCV, ONNX Runtime GPU, Transformers, Accelerate, PyULog, PyArrow, openpyxl, scikit-learn and mlflow-skinny. This compatibility baseline targets driver 550.127.05; the image is not yet tested. Use trusted models and inputs only. The combined container has outbound networking for the tunnel; Python jobs also have network access. Do not execute untrusted scripts or expose the plugin to other users. GPU selection is advisory and does not enforce exclusive GPU allocation. CPU-only jobs hide CUDA devices from cooperative libraries, not hostile code. Jobs run one at a time by default, configurable with MAX_JOBS, default 6-hour maximum, and survive chat disconnects but not container restarts; logs and metadata survive restarts. Use dedicated storage quotas if available. The MCP server and jobs share a container and UID; arbitrary Python can access its mounted workspace, job state and local token, so this is for a single trusted operator, not a multi-tenant sandbox. Do not mount host home, SSH keys or Codex credentials. Keep the Docker socket under the root-only directory. The root supervisor launches MCP and the tunnel under distinct non-root UIDs, with separate environments; the control-plane key is not passed to MCP or jobs. This is weaker than separate containers: the network and resources are shared, and the tunnel's local admin listener may be reachable by jobs. Docker exec defaults to root; use the research UID/GID for routine shells. Docker administrators can access all secrets. The tunnel's upstream token is not an end-user authorization system: restrict the ChatGPT plugin/tunnel to your own account and do not share it. Verify that unauthenticated local requests return 401 before allowing execution. No full Docker or GPU test has been performed on your host.
+The container includes scientific Python, PyTorch 2.6.0 and torchvision 0.21.0 cu124, Ultralytics, OpenCV, ONNX Runtime GPU, Transformers, Accelerate, PyULog, PyArrow, openpyxl, scikit-learn and mlflow-skinny. This compatibility baseline targets driver 550.127.05; the image is not yet tested. Use trusted models and inputs only. Python jobs have network access. Do not execute untrusted scripts or expose the plugin to other users. GPU selection is advisory and does not enforce exclusive GPU allocation. CPU-only jobs hide CUDA devices from cooperative libraries, not hostile code. Jobs run one at a time by default, configurable with MAX_JOBS, default 6-hour maximum, and survive chat disconnects but not container restarts; logs and metadata survive restarts. Use dedicated storage quotas if available. The MCP server and jobs share a container and UID; arbitrary Python can access its mounted workspace, job state, MCP_LOCAL_TOKEN and UNRAID_PULL_TOKEN, so this is for a single trusted operator, not a multi-tenant sandbox. Do not mount host home, SSH keys or Codex credentials. Keep the Docker socket under the root-only directory. Each assistant's credentials stay in its own container, out of reach of jobs. Jobs can reach the gateways over the internal network but cannot authenticate to them. Docker exec defaults to root; use the research UID/GID for routine shells. Docker administrators can access all secrets. The tunnel's upstream token is not an end-user authorization system: restrict the ChatGPT plugin/tunnel to your own account and do not share it. Verify that unauthenticated local requests return 401 before allowing execution. No full Docker or GPU test has been performed on your host.
 
 Codex delegation is deliberately not enabled in this baseline; use your existing host CLI manually or create a separate authenticated agent worker, rather than exposing its credentials to arbitrary Python jobs.
 
@@ -102,7 +105,7 @@ After pulling the upgrade, build with docker compose up -d --build. Refresh MCP 
 ## Queue a deployment from ChatGPT
 
 Install the [Ubuntu update timer](UPDATES.md) once. It runs as the checkout
-owner and keeps the server in one container. Ask ChatGPT to verify CI on
+owner and updates all four containers together. Ask ChatGPT to verify CI on
 `main`, call `request_update(commit_sha)` with the full SHA and check
 `get_update_status()` after reconnecting. The updater waits for managed jobs.
 Use `cancel_update_request()` before the host starts. Without a running timer,
@@ -159,7 +162,8 @@ Run `python test_simulations.py` from a checkout with MCP dependencies installed
 `get_service_logs(component="mcp", lines=100, max_bytes=65536)` reads
 recent service logs without access to the Docker socket or host filesystem.
 Select `mcp` for HTTP request start/end IDs, response status and duration,
-MCP errors and job lifecycle messages; `tunnel` for tunnel connection output;
+MCP errors and job lifecycle messages; `chatgpt`, `hermes` or `claude` for that assistant's gateway; `tunnel` for
+OpenAI tunnel output; `claude-tunnel` for cloudflared;
 `supervisor` for lifecycle messages, or `docker-stats` and `gpu-labels` for collector diagnostics.
 The tool reads at most 256 KiB and returns at most 1,000 lines, including
 recent rotated logs. `available` distinguishes missing files from empty output.
@@ -169,7 +173,7 @@ The container supervisor mirrors sanitized child stdout/stderr to Docker's
 normal logs and a dedicated named volume, `service-logs`. The volume is
 root-owned, accessible to the configured research group, and persists across
 container replacement. Each component retains an active 1 MiB log and two
-rotations (roughly 15 MiB total). The configured MCP tokens, tunnel API key, and
+rotations (roughly 27 MiB total). The configured MCP tokens, tunnel API key, and
 tunnel ID (including common JSON/URL representations) are redacted before
 writing. Oversized source lines are omitted. Do not include other sensitive
 data in application logs; redaction is not a general-purpose secret detector.
@@ -282,14 +286,14 @@ PIDs when the snapshot is missing or expired.
 
 Compose loads the ignored `compose.override.yaml` alongside `compose.yaml`.
 For a new override, run `cp -n compose.override.example.yaml compose.override.yaml`.
-If a file already exists, merge the example's ports setting into its research
+If a file already exists, merge the example's ports setting into its hermes
 service. Keep the loopback default unless a trusted private interface is
 required. Restrict access to authorized clients. Use the chosen address in
 health checks and SSH forwarding destinations.
 
 The example uses `!override` to replace the entire ports list. Check
 `docker compose config --quiet` before starting. If Compose rejects the
-tag, update Compose. Check `docker compose port research 18765` after startup.
+tag, update Compose. Check `docker compose port hermes 18765` after startup.
 
 ## Docker resource monitoring
 

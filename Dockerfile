@@ -1,5 +1,7 @@
 ARG TUNNEL_VERSION=latest
+ARG CLOUDFLARED_VERSION=2026.10.2
 FROM ghcr.io/openai/tunnel-client:${TUNNEL_VERSION} AS tunnel
+FROM cloudflare/cloudflared:${CLOUDFLARED_VERSION} AS cloudflared
 # Engineering uses an independent conda environment so CAD/native libraries
 # cannot change the main MCP/CUDA Python packages.
 FROM mambaorg/micromamba:git-79bf814-ubuntu24.04 AS engineering-base
@@ -33,6 +35,7 @@ RUN python -m pip install --no-cache-dir --prefer-binary \
     --extra-index-url https://download.pytorch.org/whl/cu124
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && pip check
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
+COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 RUN install -d -m 0755 /var/log/research
 COPY --from=engineering /opt/engineering /opt/engineering
 COPY --from=cadquery /opt/cadquery /opt/cadquery
@@ -44,12 +47,12 @@ RUN /opt/engineering/bin/python /opt/research/engineering_smoke.py --component o
 # These private parent directories gate the host monitoring mounts.
 RUN install -d -m 0700 /opt/docker-private && install -d -m 0710 -g 65532 /opt/gpu-private
 COPY --chmod=0444 gpu_labels.py docker_stats.py monitoring.py update_queue.py /opt/research/
-COPY server.py supervisor.py service_logs.py archive_queue.py /opt/research/
+COPY server.py supervisor.py service_logs.py archive_queue.py claude_access.py gateway.py /opt/research/
 # The supervisor drops privileges before starting MCP. A restrictive checkout
 # umask must not leave root-owned application code unreadable by that UID.
-RUN chmod 0755 /opt/research && chmod 0644 /opt/research/server.py /opt/research/supervisor.py /opt/research/service_logs.py /opt/research/archive_queue.py
+RUN chmod 0755 /opt/research && chmod 0644 /opt/research/server.py /opt/research/supervisor.py /opt/research/service_logs.py /opt/research/archive_queue.py /opt/research/claude_access.py /opt/research/gateway.py
 USER 65534:65534
-RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py service_logs.py archive_queue.py docker_stats.py gpu_labels.py monitoring.py update_queue.py".split())]'
+RUN cd /opt/research && python -I -c 'from pathlib import Path; [compile(p.read_bytes(), str(p), "exec") for p in map(Path, "server.py supervisor.py service_logs.py archive_queue.py claude_access.py gateway.py docker_stats.py gpu_labels.py monitoring.py update_queue.py".split())]'
 USER 0:0
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 WORKDIR /opt/research

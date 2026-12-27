@@ -1,4 +1,4 @@
-"""Single-container process boundaries and failure handling."""
+"""Research container process boundaries and failure handling."""
 import os
 from pathlib import Path
 import stat
@@ -12,8 +12,7 @@ import supervisor
 class EmbeddedTests(unittest.TestCase):
     def setUp(self):
         env = dict(RESEARCH_UID="1000", RESEARCH_GID="1000",
-                   CONTROL_PLANE_API_KEY="secret", CONTROL_PLANE_TUNNEL_ID="id",
-                   MCP_LOCAL_TOKEN="a"*64, HERMES_MCP_TOKEN="b"*64, UNRAID_PULL_TOKEN="c"*64)
+                   MCP_LOCAL_TOKEN="a"*64, UNRAID_PULL_TOKEN="c"*64)
         self.start_patch(patch.dict(os.environ, env, clear=True))
         self.dirs = {"/opt/docker-private": (0, 0, 0o700),
                      "/opt/gpu-private": (0, 65532, 0o710),
@@ -37,7 +36,7 @@ class EmbeddedTests(unittest.TestCase):
     def test_collectors_have_minimal_environment(self):
         supervisor.main(Mock())
         calls = self.launch.call_args_list
-        self.assertEqual([c.kwargs["user"] for c in calls], [0, 65532, 1000, 65534])
+        self.assertEqual([c.kwargs["user"] for c in calls], [0, 65532, 1000])
         for call in calls[:2]:
             self.assertEqual(call.kwargs["env"], {})
             self.assertEqual(call.kwargs["extra_groups"], [])
@@ -53,7 +52,7 @@ class EmbeddedTests(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_collector_failure_keeps_clients_alive(self):
-        procs = [Mock() for i in range(4)]
+        procs = [Mock() for i in range(3)]
         for child in procs:
             child.poll.return_value = 1
         for child in procs[2:]:
@@ -65,11 +64,11 @@ class EmbeddedTests(unittest.TestCase):
 
     def test_restart_only_failed_collector(self):
         logs = Mock()
-        children = [Mock() for _ in range(5)]
+        children = [Mock() for _ in range(4)]
         self.launch.side_effect = children
         for p in children:
             p.poll.return_value = 0
-        for p in children[1:4]:
+        for p in children[1:3]:
             p.poll.side_effect = [None, None, 0, 0]
         now = [0]
         def advance(sec):
@@ -78,6 +77,6 @@ class EmbeddedTests(unittest.TestCase):
                 "supervisor.time.monotonic", side_effect=lambda: now[0]):
             supervisor.main(logs)
         calls = self.launch.call_args_list
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 4)
         self.assertEqual(calls[0].args, calls[-1].args)
         self.assertEqual(now[0], 1)

@@ -1,4 +1,4 @@
-"""Exercise both client paths against the actual Streamable HTTP app."""
+"""Exercise the research container's Streamable HTTP app as the gateways call it."""
 import os
 import json
 import time
@@ -10,10 +10,9 @@ from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
-CHATGPT = "a" * 64
-HERMES = "b" * 64
-LOCAL = {"X-Research-Token": CHATGPT}
-BEARER = {"Authorization": "Bearer " + HERMES}
+INTERNAL = "a" * 64
+LOCAL = {"X-Research-Token": INTERNAL}
+HERMES = {**LOCAL, "X-Research-Client": "hermes"}
 
 
 class ClientTests(unittest.TestCase):
@@ -29,13 +28,13 @@ class ClientTests(unittest.TestCase):
         self.resources = namespace["docker_resources"]
         self.app = namespace["authenticated_app"]
 
-    def client(self, local="", hermes=""):
-        with patch.dict(os.environ, MCP_LOCAL_TOKEN=local, HERMES_MCP_TOKEN=hermes):
+    def client(self, local=INTERNAL):
+        with patch.dict(os.environ, MCP_LOCAL_TOKEN=local):
             return TestClient(self.app(), headers={"Accept": "application/json, text/event-stream"})
 
-    def test_both_clients(self):
-        with self.client(CHATGPT, HERMES) as client:
-            for headers in (LOCAL, BEARER):
+    def test_shared_tools(self):
+        with self.client() as client:
+            for headers in (LOCAL, HERMES):
                 def rpc(method, params):
                     response = client.post("/mcp", headers=headers, json={
                         "jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -52,13 +51,31 @@ class ClientTests(unittest.TestCase):
                     self.assertFalse(result["isError"])
                 self.assertIn("get_system_info", [t["name"] for t in rpc("tools/list", {})["tools"]])
                 self.assertFalse(rpc("tools/call", {"name": "get_system_info", "arguments": {}})["isError"])
-            for headers in ({}, {**LOCAL, **BEARER}, {"Authorization": "Bearer " + CHATGPT},
-                            {"X-Research-Token": HERMES}, {"Authorization": "Basic " + HERMES},
-                            list(LOCAL.items()) * 2):
+            for headers in ({}, {"Authorization": "Bearer " + INTERNAL}, {"X-Research-Token": "b" * 64},
+                            {"X-Research-Client": "hermes"}, list(LOCAL.items()) * 2):
                 self.assertEqual(client.post("/mcp", headers=headers).status_code, 401)
 
+    def test_jobs_name_their_assistant(self):
+        script = self.namespace["ROOT"] / "job.py"
+        script.write_text("print('done')")
+        with self.client() as client:
+            def call(name, headers, **arguments):
+                response = client.post("/mcp", headers={**LOCAL, **headers}, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}})
+                return json.loads(response.json()["result"]["content"][0]["text"])
+            for sent, expected in (("root", None), ("claude", "claude"), ("hermes", "hermes")):
+                job = call("execute_python", {"X-Research-Client": sent}, script="job.py")["job_id"]
+                # Every assistant can follow a job that another one started.
+                for _ in range(100):
+                    status = call("get_job_status", {"X-Research-Client": "chatgpt"}, job_id=job)
+                    if status["state"] != "running":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual((status["state"], status["client"]), ("completed", expected))
+
     def test_status_and_queue_over_mcp(self):
-        with self.client(CHATGPT, HERMES) as client:
+        with self.client() as client:
             def call(name, **arguments):
                 response = client.post("/mcp", headers=LOCAL, json={
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -79,8 +96,8 @@ class ClientTests(unittest.TestCase):
         ns["archives"] = ns["ArchiveQueue"](ns["ROOT"], ns["STATE"], "c"*64)
         (ns["ROOT"] / "example.txt").write_text("test")
         pull = {"Authorization": "Bearer " + "c"*64}
-        with self.client(CHATGPT, HERMES) as client:
-            self.assertEqual(client.get("/archive/pending", headers=BEARER).status_code, 401)
+        with self.client() as client:
+            self.assertEqual(client.get("/archive/pending", headers=HERMES).status_code, 401)
             self.assertEqual(client.post("/mcp", headers=pull).status_code, 401)
             def call(name, args, headers):
                 response = client.post("/mcp", headers=headers, json={
@@ -93,7 +110,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(client.get("/archive/pending", headers=pull).json(), [])
             item, = client.get("/archive/pending", headers={**pull,"X-Archive-Layout":"chat-v1"}).json()
             self.assertEqual(item["folder"], "Hermes-Setup-Title")
-            self.assertIn("queued", call("get_archive_status", {"archive_id":item["id"]}, BEARER))
+            self.assertIn("queued", call("get_archive_status", {"archive_id":item["id"]}, HERMES))
 
     def test_cache(self):
         CID = "a" * 64
@@ -119,45 +136,7 @@ class ClientTests(unittest.TestCase):
                 labels.write_text(json.dumps([0, tasks]))
                 self.assertIsNone(read(cache, labels)['containers'][0]['vram_mib'])
 
-    def test_chatgpt_only(self):
-        with self.client(local=CHATGPT) as client:
-            self.assertEqual(client.post("/mcp", headers=BEARER).status_code, 401)
-            self.assertEqual(client.post("/mcp").status_code, 401)
-
-    def test_hermes_only(self):
-        with self.client(hermes=HERMES) as client:
-            self.assertEqual(client.post("/mcp", headers=LOCAL).status_code, 401)
-            self.assertEqual(client.post("/mcp").status_code, 401)
-
     def test_invalid_credentials(self):
-        for keys in (("", ""), (CHATGPT, CHATGPT), ("short", HERMES), ("", "short")):
+        for key in ("", "short"):
             with self.assertRaises(RuntimeError):
-                self.client(*keys)
-
-
-class SupervisorTests(unittest.TestCase):
-    def test_client_modes(self):
-        import supervisor
-        from unittest.mock import Mock
-
-        for chatgpt, hermes in ((True, ""), (True, HERMES), (False, HERMES)):
-            env = dict(RESEARCH_UID="1000", RESEARCH_GID="1000", MCP_LOCAL_TOKEN=CHATGPT,
-                       HERMES_MCP_TOKEN=hermes)
-            if chatgpt:
-                env.update(CONTROL_PLANE_API_KEY="key", CONTROL_PLANE_TUNNEL_ID="id")
-            else:
-                env["CHATGPT_ENABLED"] = "false"
-            with patch.dict(os.environ, env, clear=True), patch("supervisor.validate_collectors"), patch("supervisor.Path.mkdir"), \
-                    patch("supervisor.os.chown"), patch("supervisor.signal.signal"), \
-                    patch("supervisor.threading.Thread"), patch("supervisor.subprocess.Popen") as launch:
-                launch.return_value.poll.return_value = 0
-                supervisor.main(Mock())
-                self.assertEqual(launch.call_count, 3 + int(chatgpt))
-                server = launch.call_args_list[2].kwargs["env"]
-                self.assertNotIn("CONTROL_PLANE_API_KEY", server)
-                self.assertEqual(server["MCP_LOCAL_TOKEN"], CHATGPT if chatgpt else "")
-                self.assertEqual(server["HERMES_MCP_TOKEN"], hermes)
-                if chatgpt:
-                    tunnel = launch.call_args_list[3].kwargs["env"]
-                    self.assertNotIn("HERMES_MCP_TOKEN", tunnel)
-                    self.assertEqual(tunnel["MCP_EXTRA_HEADERS"], "X-Research-Token: " + CHATGPT)
+                self.client(key)

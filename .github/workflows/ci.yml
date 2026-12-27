@@ -31,7 +31,7 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install CPU-only test dependencies
         run: |
-          python -m pip install -c requirements.txt mcp httpx uvicorn starlette
+          python -m pip install -c requirements.txt mcp httpx uvicorn starlette pyjwt cryptography
           python -m pip check
       - name: Test the MCP server on its Python 3.10 runtime
         if: matrix.python == '3.10'
@@ -62,9 +62,25 @@ jobs:
           bash -n install-updater.sh
           docker compose -f compose.yaml config --quiet
           docker compose -f unraid/compose.yaml config --quiet
-          services=$(docker compose -f compose.yaml --profile '*' config --services)
-          echo "MCP services: $services"
-          test "$services" = research
+          docker compose -f compose.yaml --profile '*' config --format json | python3 -c '
+          import json, sys
+          services = json.load(sys.stdin)["services"]
+          assert set(services) == {"research", "chatgpt", "hermes", "claude"}
+          ports = {n: [(p["host_ip"], p["published"], p["target"]) for p in s.get("ports", [])]
+                   for n, s in services.items()}
+          # Only loopback. The Cloudflare listener (18766) must never be published.
+          assert ports == {"research": [], "chatgpt": [], "hermes": [("127.0.0.1", "18765", 18765)],
+                           "claude": [("127.0.0.1", "18767", 18765)]}, ports
+          assert services["claude"]["environment"]["CLAUDE_ENABLED"] == "false"
+          # Each credential is present only in the container that needs it.
+          owners = {"CONTROL_PLANE_API_KEY": "chatgpt", "HERMES_MCP_TOKEN": "hermes",
+                    "CLAUDE_MCP_TOKEN": "claude", "CLAUDE_TUNNEL_TOKEN": "claude"}
+          for key, owner in owners.items():
+              assert [n for n, s in services.items() if key in s["environment"]] == [owner], key
+          # Assistants never see the host, the Docker socket or the GPUs.
+          for name in ("chatgpt", "hermes", "claude"):
+              assert [v["target"] for v in services[name]["volumes"]] == ["/var/log/research"]
+              assert "deploy" not in services[name]'
 
   updater:
     runs-on: ubuntu-latest

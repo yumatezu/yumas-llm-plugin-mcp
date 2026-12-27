@@ -3,6 +3,8 @@
 !requirements.txt
 !server.py
 !archive_queue.py
+!claude_access.py
+!gateway.py
 !supervisor.py
 !service_logs.py
 !engineering_smoke.py

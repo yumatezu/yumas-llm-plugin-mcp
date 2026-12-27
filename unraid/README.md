@@ -34,12 +34,25 @@ contents differ. Read the returned `folder` and `filename` for the exact path.
 3. Verify a small transfer. Existing data stays in place. Historical records
    have no chat title, so they cannot be reliably grouped automatically.
 
-## Research host (172.22.34.113)
+Replace `RESEARCH_HOST_IP` below with the research server's LAN address. Keep the
+real address in the private files only: `compose.override.yaml` on the research
+host, and `.env` or the Docker template on Unraid. Git ignores the first two.
+
+## Research host
 
 Use the `main` branch. Keep the existing port binding reachable
 from Unraid. The repository defaults to loopback, so retain your local
-`172.22.34.113:18765:18765` mapping for direct LAN access. It belongs under the
-`hermes` service, which forwards archive requests to research. Check `git diff`
+mapping in `compose.override.yaml` for direct LAN access. It belongs under the
+`hermes` service, which forwards archive requests to research:
+
+```yaml
+services:
+  hermes:
+    ports: !override
+      - "RESEARCH_HOST_IP:18765:18765"
+```
+
+Check `git diff`
 before updating and preserve local changes. Generate a separate random token
 with `openssl rand -hex 32`. Add `UNRAID_PULL_TOKEN=<generated value>` to the
 existing private .env on the research host. Keep the ChatGPT and Hermes tokens
@@ -58,7 +71,7 @@ Refresh the tool list in each client. The worker API uses the existing
 port, with a distinct bearer token restricted to pending transfers, downloads
 and acknowledgements. No NAS password or NAS mount belongs on this host.
 
-## Unraid (172.22.34.120)
+## Unraid
 
 ### Unraid Docker tab
 
@@ -71,7 +84,8 @@ edit its existing template instead of creating a duplicate.
 2. Copy [my-yumas-archive.xml](my-yumas-archive.xml) to
    `/boot/config/plugins/dockerMan/templates-user/` without overwriting any
    existing template. In Docker → Add Container select yumas-archive.
-3. Review both paths, enter the dedicated pull token and apply. Enable
+3. Review both paths, enter the research server address and the dedicated pull
+   token, and apply. Enable
    Autostart in the Docker tab. Keep the template and flash backups private.
 4. Check `docker logs --tail 30 yumas-archive` and archive a small test file.
    Successful transfers log the archive ID. An idle receiver can be silent.
@@ -115,7 +129,7 @@ owner and group if they differ from the example.
 
 ```dotenv
 ARCHIVE_DIR=/mnt/user/Research/mcp-archive
-RESEARCH_URL=http://172.22.34.113:18765
+RESEARCH_URL=http://RESEARCH_HOST_IP:18765
 UNRAID_PULL_TOKEN=replace_with_the_same_dedicated_value
 PUID=1000
 PGID=100

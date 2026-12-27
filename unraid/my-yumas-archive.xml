@@ -11,7 +11,7 @@
   <PostArgs>python -I -B /receiver/pull.py</PostArgs>
   <Config Name="Receiver folder" Target="/receiver" Default="/mnt/user/appdata/yumas-archive" Mode="ro" Description="Directory containing pull.py" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/yumas-archive</Config>
   <Config Name="Archive directory" Target="/archive" Default="/mnt/user/Research/mcp-archive" Mode="rw" Description="Dedicated writable folder for UID 1000 and GID 100" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Research/mcp-archive</Config>
-  <Config Name="Research server" Target="RESEARCH_URL" Default="http://172.22.34.113:18765" Mode="" Description="Origin only, without /mcp" Type="Variable" Display="always" Required="true" Mask="false">http://172.22.34.113:18765</Config>
+  <Config Name="Research server" Target="RESEARCH_URL" Default="" Mode="" Description="Origin only, without /mcp, for example http://RESEARCH_HOST_IP:18765" Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Archive pull token" Target="UNRAID_PULL_TOKEN" Default="" Mode="" Description="Dedicated token matching UNRAID_PULL_TOKEN on the research host" Type="Variable" Display="always" Required="true" Mask="true"></Config>
   <Config Name="Archive budget (GiB)" Target="MAX_TOTAL_GIB" Default="100" Mode="" Description="Maximum archive size" Type="Variable" Display="always" Required="true" Mask="false">100</Config>
   <Config Name="Free space reserve (GiB)" Target="MIN_FREE_GIB" Default="10" Mode="" Description="Minimum free space to retain" Type="Variable" Display="always" Required="true" Mask="false">10</Config>

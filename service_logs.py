@@ -10,7 +10,8 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus
 
 LOG_DIR = Path("/var/log/research")
-COMPONENTS = ("mcp", "tunnel", "supervisor", "gpu-labels", "docker-stats")
+COMPONENTS = ("mcp", "supervisor", "gpu-labels", "docker-stats",
+              "chatgpt", "tunnel", "hermes", "claude", "claude-tunnel")
 BACKUPS = 2
 MAX_LINE_BYTES = 65536
 
@@ -32,7 +33,7 @@ class ReadableLogHandler(RotatingFileHandler):
 
 
 class ServiceLogs:
-    def __init__(self, directory, secrets=(), max_bytes=1048576, echo=True):
+    def __init__(self, directory, secrets=(), max_bytes=1048576, echo=True, components=COMPONENTS):
         self.echo = echo
         self.handlers = {}
         variants = set()
@@ -42,7 +43,9 @@ class ServiceLogs:
                                  quote(secret, safe=""), quote_plus(secret)))
         self.secrets = sorted(variants, key=len, reverse=True)
         self.directory = Path(directory)
-        for component in COMPONENTS:
+        # Containers share this directory. Each opens only the files it writes,
+        # because two processes must not rotate the same file.
+        for component in components:
             self.handlers[component] = ReadableLogHandler(
                 self.directory / (component + ".log"), maxBytes=max_bytes,
                 backupCount=BACKUPS, encoding="utf-8")
@@ -53,7 +56,7 @@ class ServiceLogs:
         return message
 
     def write(self, component, message):
-        if component not in COMPONENTS:
+        if component not in self.handlers:
             raise ValueError("Unknown log component")
         stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         message = self.redact(str(message)).replace("\r", "\\r").replace("\n", "\\n")

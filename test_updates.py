@@ -78,6 +78,7 @@ class DeploymentTests(unittest.TestCase):
     def setUp(self):
         self.tip = SHA
         self.dirty = False
+        self.services = 'research\nchatgpt\nhermes\nclaude'
         self.calls = []
         self.fail_build = False
         def command(*args, **kwargs):
@@ -86,7 +87,7 @@ class DeploymentTests(unittest.TestCase):
             if args[:2] == ('git','status'): return ' M server.py' if self.dirty else ''
             if args[:2] == ('git','rev-parse'): return self.tip
             if args[:2] == ('docker','inspect'): return 'sha256:'+'e'*64
-            if args[-1] == '--services': return 'research'
+            if args[-1] == '--services': return self.services
             if self.fail_build and 'build' in args: raise subprocess.CalledProcessError(1,args)
             return ''
         mocked = patch.object(host,'run',side_effect=command)
@@ -105,6 +106,15 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(host.deploy(SHA,Mock()),'deployed')
         self.assertIn(('git','merge','--ff-only',SHA), self.calls)
         self.assertEqual(sum('up' in c for c in self.calls), 1)
+
+    def test_requires_every_container(self):
+        self.services = 'research'
+        self.assertRaises(RuntimeError, host.deploy, SHA, Mock())
+        self.assertFalse(any('up' in c for c in self.calls))
+        with patch.object(host.time, 'sleep'):
+            self.assertFalse(host.ready())
+        self.services = 'claude\nhermes\nchatgpt\nresearch'
+        self.assertTrue(host.ready())
 
     def test_build_failure_keeps_running_container(self):
         self.fail_build=True
@@ -145,7 +155,7 @@ class CheckoutTest(unittest.TestCase):
                 self.assertEqual(args[0],'docker')
                 calls.append(args)
                 if args[1] == 'inspect': return 'sha256:'+'1'*64
-                if args[-1] == '--services': return 'research'
+                if args[-1] == '--services': return ' '.join(host.SERVICES)
                 return ''
             with patch.object(host, 'ROOT', repo), patch.object(host, 'run', side_effect=command):
                 host.tick(state)

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "research-server-rtx6000": {
+      "type": "http",
+      "url": "http://127.0.0.1:18767/mcp",
+      "headers": {
+        "Authorization": "Bearer ${CLAUDE_MCP_TOKEN}"
+      }
+    }
+  }
+}

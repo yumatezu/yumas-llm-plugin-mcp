@@ -12,7 +12,7 @@ owner=$(id -un)
 [[ -d state && ! -L state && -w state && ! -e state/update-request.json ]] || {
     echo "Check state directory ownership and cancel any old pending update before installing."; exit 1;
 }
-[[ $(docker compose --profile '*' config --services) == research ]]
+[[ $(docker compose --profile '*' config --services | sort | xargs) == "chatgpt claude hermes research" ]]
 [[ $(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/state"}}{{.Source}}{{end}}{{end}}' yumas-llm-plugin-mcp) == "$repo/state" ]] || {
     echo "Running container uses a different state directory"; exit 1;
 }
@@ -59,4 +59,4 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now yumas-mcp-update.timer
 sudo systemctl start yumas-mcp-update.service
 systemctl is-active yumas-mcp-update.timer
-docker compose ps research
+docker compose ps

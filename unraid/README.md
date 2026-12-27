@@ -38,7 +38,8 @@ contents differ. Read the returned `folder` and `filename` for the exact path.
 
 Use the `main` branch. Keep the existing port binding reachable
 from Unraid. The repository defaults to loopback, so retain your local
-`172.22.34.113:18765:18765` mapping for direct LAN access. Check `git diff`
+`172.22.34.113:18765:18765` mapping for direct LAN access. It belongs under the
+`hermes` service, which forwards archive requests to research. Check `git diff`
 before updating and preserve local changes. Generate a separate random token
 with `openssl rand -hex 32`. Add `UNRAID_PULL_TOKEN=<generated value>` to the
 existing private .env on the research host. Keep the ChatGPT and Hermes tokens
@@ -49,11 +50,11 @@ After active jobs finish, run from the checkout.
 ```sh
 git switch main && git pull --ff-only origin main
 git diff --check && docker compose config --quiet
-docker compose up -d --build
+docker compose build research && docker compose up -d
 docker compose ps
 ```
 
-Refresh the tool list in both clients. The worker API uses the existing
+Refresh the tool list in each client. The worker API uses the existing
 port, with a distinct bearer token restricted to pending transfers, downloads
 and acknowledgements. No NAS password or NAS mount belongs on this host.
 

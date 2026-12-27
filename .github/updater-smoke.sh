@@ -22,6 +22,11 @@ services:
     container_name: yumas-llm-plugin-mcp
     volumes:
       - ./state:/state
+  chatgpt: &assistant
+    image: yumas-llm-plugin-mcp:latest
+    pull_policy: never
+  hermes: *assistant
+  claude: *assistant
 YML
 cat > Dockerfile <<'DOCKER'
 FROM python:3.12-slim
@@ -56,7 +61,8 @@ target=$(git rev-parse HEAD)
 cd "$tmp/checkout"
 mkdir state
 trap 'docker compose down' EXIT
-docker compose up -d --build
+docker compose build research
+docker compose up -d
 test "$(docker compose exec -T research cat /revision)" = before
 # Create the request and hold a running-job lease from inside the mounted container.
 docker compose exec -T -u "$(id -u):$(id -g)" research python - "$target" <<'PY'
@@ -82,5 +88,7 @@ for _ in {1..40}; do [[ -f state/finished ]] && break; sleep .25; done
 test -f state/finished
 python3 -I host_update.py
 test "$(git rev-parse HEAD)" = "$target"
-test "$(docker compose exec -T research cat /revision)" = after
+for service in research chatgpt hermes claude; do
+    test "$(docker compose exec -T "$service" cat /revision)" = after
+done
 python3 -c 'import json; assert json.load(open("state/update-result.json"))["state"]=="deployed"'

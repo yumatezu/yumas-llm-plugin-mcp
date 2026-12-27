@@ -2,7 +2,8 @@
 
 The Ubuntu host checks a single deployment queue every 30 seconds. It runs
 a transient Python process under the checkout owner via a systemd timer.
-There is one MCP container. There is no additional Docker service.
+It replaces all four containers together. To change one assistant without
+stopping jobs, see [Containers](CONTAINERS.md).
 Pushing to GitHub alone does not trigger a deployment.
 
 ## Install once on an existing deployment
@@ -40,13 +41,15 @@ machine, first start the normal deployment as described in README.md.
    SHA returns the same request. A different SHA requires cancellation first.
 3. The host checks that tracked files are clean and the requested commit is
    the current fetched origin/main tip, reachable by fast-forward. It builds
-   while the current container runs. It replaces only research.
+   while the current container runs. It then replaces
+   the project's containers.
 4. Expect a short MCP disconnect. Reconnect, refresh tool discovery if needed
    and check `get_update_status().last_update`. Verify the commit and look for
    `deployed`. A missing pending request alone does not establish success.
 
 The health check expects HTTP 401 for unauthenticated MCP access and fresh
-Docker and GPU snapshots. It does not exercise remote client connectivity.
+Docker and GPU snapshots, a gateway that reaches research, and all four
+containers running. It does not exercise remote client connectivity.
 A failed build leaves the running container alone. If the replacement fails
 readiness, the worker tries the previous image under the current Compose
 configuration. The Git checkout stays at the requested commit. Inspect
@@ -56,7 +59,7 @@ automatic rollback of the checkout, configuration or data.
 ## Trust and recovery
 
 Enabling the timer delegates deployment of the trusted main tip to clients
-that can write the queue, including both authenticated MCP clients and trusted
+that can write the queue, including every authenticated MCP client and trusted
 research code with state access. Protect the checkout, Git remote and main
 branch. The host rejects arbitrary refs and shell commands. The worker does
 not query GitHub Actions itself. Check CI before requesting a deployment.
